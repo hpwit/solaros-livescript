@@ -1,8 +1,11 @@
 // livescript: ESPLiveScript 2 on SolarOS.
 //
-//   livescript run FILE.sc     compile the script and run its main()
-//   livescript check FILE.sc   compile it only, and report its errors
-//   livescript FILE.sc         the same as run (what opening a .sc file does)
+//   livescript run FILE.sc             compile the script and run its main()
+//   livescript run FILE.bin            load a compiled script and run its main()
+//   livescript check FILE.sc           compile it only, and report its errors
+//   livescript compile FILE.sc [-o OUT.bin]
+//                                      compile it and save the result (FILE.bin)
+//   livescript FILE.sc|FILE.bin        the same as run (what opening a file does)
 //
 // A foreground console app (lifecycle ABI 2, like SolarOS's lua): it runs in
 // the display shell or the serial shell, writes to that terminal, and a
@@ -20,7 +23,7 @@
 #include "compile_progress.h"
 #include "script_executable.h"
 
-#define LIVESCRIPT_VERSION "0.2.0"
+#define LIVESCRIPT_VERSION "0.3.0"
 
 SOLAR_OS_NATIVE_APP_MANIFEST = {
     SOLAR_OS_NATIVE_APP_MANIFEST_MAGIC,
@@ -35,7 +38,7 @@ SOLAR_OS_NATIVE_APP_MANIFEST = {
     20,                 // tick interval (ms)
     "livescript",
     "ESPLiveScript 2: compile a small C on the device and run it",
-    ".sc",
+    ".sc", // not .bin: other programs use it too
 };
 
 // ---- the screen ----
@@ -270,9 +273,10 @@ static void bindAll()
     bindVariable((char *)"uint32_t", (char *)"monochrome", NULL, (void *)&monochrome);
 }
 
-// ---- the script's text ----
+// ---- files ----
 
-static char *readScript(const char *name)
+// The whole of a file, with a 0 after it; *size gets its length.
+static char *readFile(const char *name, uint32_t *size)
 {
     char path[160];
     if (ls.app->resolve_path(name, path, sizeof(path)) != 0)
@@ -280,33 +284,39 @@ static char *readScript(const char *name)
         livescriptPrint("livescript: %s: no such path\n", name);
         return NULL;
     }
-    uint32_t size = 0;
-    if (ls.app->file_size(path, &size) != 0)
+    *size = 0;
+    if (ls.app->file_size(path, size) != 0)
     {
         livescriptPrint("livescript: %s: cannot read it\n", path);
         return NULL;
     }
-    char *text = (char *)malloc((size_t)size + 1);
-    if (text == NULL)
+    char *data = (char *)malloc((size_t)*size + 1);
+    if (data == NULL)
     {
-        livescriptPrint("livescript: %s: no memory for %u bytes\n", path, (unsigned)size);
+        livescriptPrint("livescript: %s: no memory for %u bytes\n", path, (unsigned)*size);
         return NULL;
     }
     uint32_t done = 0;
-    while (done < size)
+    while (done < *size)
     {
-        size_t want = size - done > 32768 ? 32768 : size - done;
+        size_t want = *size - done > 32768 ? 32768 : *size - done;
         size_t got = 0;
-        if (ls.app->read_file(path, done, text + done, want, &got) != 0 || got == 0)
+        if (ls.app->read_file(path, done, data + done, want, &got) != 0 || got == 0)
         {
             livescriptPrint("livescript: %s: read failed at byte %u\n", path, (unsigned)done);
-            free(text);
+            free(data);
             return NULL;
         }
         done += (uint32_t)got;
     }
-    text[size] = 0;
-    return text;
+    data[*size] = 0;
+    return data;
+}
+
+static bool endsWith(const char *s, const char *suffix)
+{
+    size_t n = strlen(s), m = strlen(suffix);
+    return n >= m && strcmp(s + n - m, suffix) == 0;
 }
 
 // the host's other work goes on during a long compile
@@ -315,31 +325,93 @@ static void compileProgress(int, const char *, void *)
     solar_os_native_foreground_cooperate(ls.app);
 }
 
-static int runOrCheck(bool run, const char *name)
+static unsigned msSince(uint64_t t0) { return (unsigned)((ls.app->time_us() - t0) / 1000); }
+
+// ---- the commands ----
+
+// livescript check FILE.sc
+static int check(const char *name)
 {
-    char *text = readScript(name);
+    uint32_t size;
+    char *text = readFile(name, &size);
     if (text == NULL)
         return 1;
-    bindAll();
-    setCompileProgress(compileProgress, NULL);
     uint64_t t0 = ls.app->time_us();
-    if (!run)
+    bool ok = checkScript(text);
+    free(text);
+    if (ok)
+        livescriptPrint("%s: no errors (%u ms)\n", name, msSince(t0));
+    return ok ? 0 : 1;
+}
+
+// livescript compile FILE.sc [-o OUT.bin]: the script's machine code and
+// what it needs to be loaded (parseScriptToBinary()), saved for run to load
+// without compiling.
+static int compile(const char *name, const char *out)
+{
+    char outName[160];
+    if (out == NULL)
     {
-        bool ok = checkScript(text);
-        free(text);
-        if (ok)
-            livescriptPrint("%s: no errors (%u ms)\n", name, (unsigned)((ls.app->time_us() - t0) / 1000));
-        return ok ? 0 : 1;
+        // FILE.sc -> FILE.bin, anything else -> FILE.bin after it
+        size_t n = strlen(name);
+        if (endsWith(name, ".sc"))
+            n -= 3;
+        if (n + 5 > sizeof(outName))
+        {
+            livescriptPrint("livescript: %s: name too long\n", name);
+            return 1;
+        }
+        memcpy(outName, name, n);
+        strcpy(outName + n, ".bin");
+        out = outName;
     }
+    char path[160];
+    if (ls.app->resolve_path(out, path, sizeof(path)) != 0)
+    {
+        livescriptPrint("livescript: %s: no such path\n", out);
+        return 1;
+    }
+    uint32_t size;
+    char *text = readFile(name, &size);
+    if (text == NULL)
+        return 1;
+    uint64_t t0 = ls.app->time_us();
+    uint32_t binSize = 0;
+    uint8_t *bin = parseScriptToBinary(text, &binSize);
+    free(text);
+    if (bin == NULL)
+        return 1; // the compiler has said why
+    unsigned ms = msSince(t0);
+    int err = ls.app->replace_file(path, bin, binSize);
+    free(bin);
+    if (err != 0)
+    {
+        livescriptPrint("livescript: %s: cannot write it (%d)\n", path, err);
+        return 1;
+    }
+    livescriptPrint("%s: compiled in %u ms, %u bytes saved to %s\n", name, ms, (unsigned)binSize, path);
+    return 0;
+}
+
+// livescript run FILE.sc | FILE.bin: compiled now, or loaded as compile
+// saved it, then main()
+static int run(const char *name)
+{
+    bool binary = endsWith(name, ".bin");
+    uint32_t size;
+    char *data = readFile(name, &size);
+    if (data == NULL)
+        return 1;
     // scripts' code in PSRAM, run through its instruction alias (the code
     // service makes it visible to instruction fetch)
     setScriptCodeMemory(SCRIPT_CODE_PSRAM);
-    ScriptExecutable exec = parseScript(text);
-    free(text);
+    uint64_t t0 = ls.app->time_us();
+    ScriptExecutable exec = binary ? createExecutableFromBuffer((const uint8_t *)data, size) : parseScript(data);
+    free(data);
     if (!exec.isExeExists())
-        return 1; // the compiler has said why
-    livescriptPrint("%s: %u bytes of code, compiled in %u ms\n", name, (unsigned)exec.exe.binary_size,
-                    (unsigned)((ls.app->time_us() - t0) / 1000));
+        return 1; // the compiler or the loader has said why
+    livescriptPrint("%s: %u bytes of code, %s in %u ms\n", name, (unsigned)exec.exe.binary_size,
+                    binary ? "loaded" : "compiled", msSince(t0));
     livescriptSetRunning(&exec.exe);
     bool completed = exec.execute("main");
     livescriptSetRunning(NULL);
@@ -351,41 +423,45 @@ static int runOrCheck(bool run, const char *name)
 static void usage()
 {
     livescriptPrint("livescript " LIVESCRIPT_VERSION " (ESPLiveScript 2)\n"
-                    "  livescript run FILE.sc     compile and run main()\n"
-                    "  livescript check FILE.sc   compile only, report errors\n");
+                    "  livescript run FILE.sc             compile and run main()\n"
+                    "  livescript run FILE.bin            load a compiled script and run main()\n"
+                    "  livescript check FILE.sc           compile only, report errors\n"
+                    "  livescript compile FILE.sc [-o OUT.bin]\n"
+                    "                                     compile and save (default FILE.bin)\n");
     if (ls.code == NULL)
-        livescriptPrint("This firmware has no 'code' service: scripts can be checked, not run.\n");
-}
-
-static bool endsWith(const char *s, const char *suffix)
-{
-    size_t n = strlen(s), m = strlen(suffix);
-    return n >= m && strcmp(s + n - m, suffix) == 0;
+        livescriptPrint("This firmware has no 'code' service: scripts can be checked and compiled, not run.\n");
 }
 
 extern "C" __attribute__((visibility("default"))) int app_main(int argc, char **argv)
 {
     if (!livescriptConnect())
         return 1;
-    bool run;
-    const char *name;
-    if (argc >= 3 && (strcmp(argv[1], "run") == 0 || strcmp(argv[1], "check") == 0))
+    const char *command = NULL, *name = NULL, *out = NULL;
+    bool bad = false;
+    if (argc == 2 && (endsWith(argv[1], ".sc") || endsWith(argv[1], ".bin")))
     {
-        run = strcmp(argv[1], "run") == 0;
-        name = argv[2];
-    }
-    else if (argc == 2 && endsWith(argv[1], ".sc"))
-    {
-        run = true;
+        command = "run"; // livescript FILE: what opening a file does
         name = argv[1];
     }
+    else if (argc >= 3)
+    {
+        command = argv[1];
+        name = argv[2];
+        if (strcmp(command, "compile") == 0 && argc == 5 && strcmp(argv[3], "-o") == 0)
+            out = argv[4];
+        else if (argc != 3 ||
+                 (strcmp(command, "run") != 0 && strcmp(command, "check") != 0 && strcmp(command, "compile") != 0))
+            bad = true;
+    }
     else
+        bad = argc >= 2;
+    if (command == NULL || bad)
     {
         usage();
-        ls.app->set_exit_code(argc < 2 ? 0 : 2);
-        return argc < 2 ? 0 : 2;
+        ls.app->set_exit_code(bad ? 2 : 0);
+        return bad ? 2 : 0;
     }
-    if (run && ls.code == NULL)
+    if (strcmp(command, "run") == 0 && ls.code == NULL)
     {
         livescriptPrint("livescript: this firmware cannot run compiled code yet (no 'code' service); "
                         "'livescript check %s' compiles it\n",
@@ -394,7 +470,11 @@ extern "C" __attribute__((visibility("default"))) int app_main(int argc, char **
         return 1;
     }
     livescriptConstruct();
-    int status = runOrCheck(run, name);
+    bindAll(); // a saved binary finds its names when it is loaded
+    setCompileProgress(compileProgress, NULL);
+    int status = strcmp(command, "check") == 0     ? check(name)
+                 : strcmp(command, "compile") == 0 ? compile(name, out)
+                                                   : run(name);
     releaseScreen();
     livescriptRelease();
     ls.app->set_exit_code(status);

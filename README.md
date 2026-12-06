@@ -8,15 +8,43 @@ the display or the serial shell.
 ```text
 livescript run blink.sc
 livescript check game.sc
+livescript compile game.sc            (saves game.bin)
+livescript compile game.sc -o life.bin
+livescript run game.bin
 ```
 
-Not yet in SolarOS's package catalog: `build.py` makes `livescript.app.elf`,
-which `load livescript.app.elf run blink.sc` runs from a SolarOS shell.
+Not yet in SolarOS's package catalog (`pkg install livescript` will work once
+it is). Until then, install the `livescript.app.elf` that `build.py` makes
+(or CI's artifact) by hand, where `pkg` puts apps:
 
-`livescript run FILE.sc` compiles the script in memory and calls its `main()`;
-`livescript check FILE.sc` only compiles it and reports its errors with their
-line and position; `livescript FILE.sc` (what opening a `.sc` file does) is
-`run`. Ctrl+] stops a running script at its next `delay()`, `millis()`,
+```text
+mkdir /modules
+mkdir /modules/apps
+cp livescript.app.elf /modules/apps/livescript.elf
+```
+
+`/modules` is on the storage volume SolarOS installs packages on (`/` on the
+internal flash; `disk status` shows it). `livescript` is then a command from
+any directory. If `load livescript.app.elf` was used since the last start,
+restart first: SolarOS keeps an app's identity until then, and refuses a
+second copy of it ("not available in the current state"). Without
+installing, `load PATH/livescript.app.elf run blink.sc` works too.
+
+| Command | What it does |
+|---|---|
+| `livescript run FILE.sc` | compiles the script in memory and calls its `main()` |
+| `livescript check FILE.sc` | only compiles it, and reports its errors with their line and position |
+| `livescript compile FILE.sc` | compiles it and saves the result to `FILE.bin` (next to the script) |
+| `livescript compile FILE.sc -o OUT.bin` | the same, to `OUT.bin` |
+| `livescript run FILE.bin` | loads a saved script and calls its `main()`, without compiling |
+| `livescript FILE.sc`, `livescript FILE.bin` | `run` (opening a `.sc` file in the Files app does this) |
+
+A saved `.bin` is the compiler's own format (`parseScriptToBinary()`): the
+script's machine code, its data, and the names it uses from SolarOS, which
+are bound again when it is loaded. Loading takes milliseconds where compiling
+a large game takes seconds, and needs no compiler memory. `compile` works on
+any SolarOS; running a `.bin`, like running a `.sc`, needs the `code` hook
+below. A `.bin` is for the livescript version that made it. Ctrl+] stops a running script at its next `delay()`, `millis()`,
 `micros()`, `printf()` or `updateDisplay()`.
 
 It is a foreground console app, like SolarOS's `lua`: from a display shell
