@@ -29,8 +29,11 @@ extern LiveScriptHost ls;
 // is missing.
 bool livescriptConnect();
 
-// Text to the shell that started the command.
+// Text to the shell that started the command. From the worker, it waits in
+// a buffer the command's own task empties with livescriptDrain().
 void livescriptWrite(const char *text, size_t length);
+void livescriptCapture(bool on);
+bool livescriptDrain();
 void livescriptPrint(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
 // True once Ctrl+C (or the shell closing) asked the command to stop.

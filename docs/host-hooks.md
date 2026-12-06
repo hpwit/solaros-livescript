@@ -42,9 +42,13 @@ does not offer the service (or gates it, like other services, per caller);
 livescript then still installs and `livescript check` still works, and
 `livescript run` says the firmware cannot run compiled code.
 
-The implementation is ten lines, the same calls as `esp_elf_adapter.c`
-(not yet tested; the real change goes through `api/native/services.toml` and
-`scripts/generate_native_api.py`):
+The implementation is ten lines, the same calls as `esp_elf_adapter.c`.
+[`host-hooks/code-service.patch`](host-hooks/code-service.patch) adds it to
+SolarOS 4.19.2 by hand, for testing; the real change goes through
+`api/native/services.toml` and `scripts/generate_native_api.py`. With it, in
+SolarOS's `qemu_esp32s3`: `livescript run hello.sc` compiles in 228 ms and
+runs (fib(24), floats, `micros()`), `blink.sc` is stopped by Ctrl+C, and the
+managed PSRAM's free bytes are the same before and after several runs.
 
 ```c
 static void *native_code_publish(void *buffer, size_t bytes)

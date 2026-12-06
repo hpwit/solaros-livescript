@@ -39,8 +39,10 @@ The language is in the compiler's
 
 ## Status
 
-- Built and checked against SolarOS's `main` with its ELF validator; not
-  yet run on a device or in QEMU. `livescript check` needs nothing new.
+- Tested in SolarOS 4.19.2's `qemu_esp32s3`, not yet on a board.
+  `livescript check` works on SolarOS as it is (errors with their line and
+  position); `livescript run` works with the hook below (Ctrl+C stops a
+  script, nothing is left allocated after a run).
 - `livescript run` needs one host hook that SolarOS does not have yet: making
   code written at run time visible to instruction fetch (the cache
   maintenance the ELF loader already does for modules). See

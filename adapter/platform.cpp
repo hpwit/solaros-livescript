@@ -72,10 +72,53 @@ bool livescriptConnect()
     return true;
 }
 
+// The host writes to the shell of the task that calls it: text from the
+// worker would go nowhere. While the worker runs, its text goes into this
+// ring, which the command's own task empties into the shell
+// (livescriptDrain()). One writer and one reader: the indexes are enough.
+static char ring[8192];
+static volatile uint32_t ringHead = 0, ringTail = 0; // written, read
+static volatile bool ringOn = false;
+
+void livescriptCapture(bool on) { ringOn = on; }
+
+bool livescriptDrain()
+{
+    bool any = false;
+    while (ringTail != ringHead)
+    {
+        uint32_t head = ringHead, tail = ringTail;
+        uint32_t end = head > tail ? head : (uint32_t)sizeof(ring);
+        (void)ls.host->write_utf8(ring + tail, end - tail);
+        __sync_synchronize();
+        ringTail = end % sizeof(ring);
+        any = true;
+    }
+    return any;
+}
+
 void livescriptWrite(const char *text, size_t length)
 {
-    if (length > 0)
-        (void)ls.host->write_utf8(text, length);
+    if (!ringOn)
+    {
+        if (length > 0)
+            (void)ls.host->write_utf8(text, length);
+        return;
+    }
+    while (length > 0)
+    {
+        uint32_t head = ringHead;
+        uint32_t next = (head + 1) % sizeof(ring);
+        if (next == ringTail)
+        {
+            ls.time->sleep_ms(2); // full: the shell's task is emptying it
+            continue;
+        }
+        ring[head] = *text++;
+        length--;
+        __sync_synchronize();
+        ringHead = next;
+    }
 }
 
 bool livescriptStopRequested()

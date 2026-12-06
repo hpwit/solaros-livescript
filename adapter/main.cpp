@@ -114,11 +114,20 @@ struct Job
     bool run; // run, or only check
     const char *name;
     int status;
+    volatile bool done;
 };
 
-static void work(void *arg)
+static void work(Job *job);
+
+static void workOnWorker(void *arg)
 {
     Job *job = (Job *)arg;
+    work(job);
+    job->done = true;
+}
+
+static void work(Job *job)
+{
     job->status = 1;
     char *text = readScript(job->name);
     if (text == NULL)
@@ -169,7 +178,7 @@ int main(int argc, char **argv)
         usage();
         return argc < 2 ? 0 : 2;
     }
-    Job job = {strcmp(argv[1], "run") == 0, argv[2], 1};
+    Job job = {strcmp(argv[1], "run") == 0, argv[2], 1, false};
     if (job.run && ls.code == NULL)
     {
         livescriptPrint("livescript: this firmware cannot run compiled code yet (no 'code' service); "
@@ -179,10 +188,22 @@ int main(int argc, char **argv)
     }
     livescriptConstruct();
     void *worker = NULL;
-    if (ls.thread != NULL && ls.thread->worker_start(&worker, work, &job, WORKER_STACK, 1) == 0)
+    livescriptCapture(true);
+    if (ls.thread != NULL && ls.thread->worker_start(&worker, workOnWorker, &job, WORKER_STACK, 1) == 0)
+    {
+        // the worker's text reaches the shell from this task
+        while (!job.done)
+            if (!livescriptDrain())
+                ls.time->sleep_ms(10);
         ls.thread->worker_join(worker);
+        livescriptCapture(false);
+        livescriptDrain();
+    }
     else
+    {
+        livescriptCapture(false);
         work(&job); // on the shell's own task
+    }
     livescriptRelease();
     return job.status;
 }
