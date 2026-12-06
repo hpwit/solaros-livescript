@@ -15,8 +15,15 @@ which `load livescript.app.elf run blink.sc` runs from a SolarOS shell.
 
 `livescript run FILE.sc` compiles the script in memory and calls its `main()`;
 `livescript check FILE.sc` only compiles it and reports its errors with their
-line and position. Ctrl+C stops a running script at its next `delay()`,
-`millis()`, `micros()` or `printf()`.
+line and position; `livescript FILE.sc` (what opening a `.sc` file does) is
+`run`. Ctrl+] stops a running script at its next `delay()`, `millis()`,
+`micros()`, `printf()` or `updateDisplay()`.
+
+It is a foreground console app, like SolarOS's `lua`: from a display shell
+or a serial shell, `printf` goes to that shell's terminal, and a script that
+calls `enableGraphicMode()` takes the session's screen (a serial shell has
+none). The compiler gets a 32 KB stack, enough for games of thousands of
+lines.
 
 Like every ESPLiveScript host, it compiles to machine code in RAM and runs it
 there: no file per script. ESP32-S3 with PSRAM only, which SolarOS's native
@@ -33,22 +40,39 @@ The compiler's own built-ins (`printf`, `printfln`, `alloc`, `free`,
 | `uint32_t millis()`, `uint32_t micros()` | time since the start |
 | `void delay(uint32_t ms)` | wait |
 | `uint32_t rand(uint32_t n)` | 0..n-1 |
+| `void enableGraphicMode()` | take the screen: a frame of `width` x `height` pixels |
+| `uint16_t *display`, `uint32_t width, height, stride` | the frame, RGB565, `display[y * stride + x]` |
+| `uint16_t color565(int r, int g, int b)` | a pixel's colour |
+| `void updateDisplay()` | show the frame |
+| `void clear()` | the frame to black |
+| `void drawText(int x, int y, char *text)`, `void drawNumber(int x, int y, int n)` | text over the frame at the next `updateDisplay()` (y: the baseline) |
+| `void textColor(int r, int g, int b)` | their colour |
+| `uint32_t monochrome` | 1 on a black-and-white display |
+
+The frame goes to the screen through SolarOS's own drawing surface
+(`gfx.blit_raster`, `gfx.text`, `gfx.present`), which converts it for every
+display SolarOS supports: 256 colours on a colour panel, black and white with
+gray patterns on e-paper and reflective LCDs. E-paper shows a frame in about a
+second.
+
+[examples/gameoflife.sc](examples/gameoflife.sc) fills the screen with
+Conway's Game of Life, cells coloured by age (black on white on a
+black-and-white display), with the generation drawn in a corner.
 
 The language is in the compiler's
 [README](https://github.com/hpwit/new-parser#readme).
 
 ## Status
 
-- Tested in SolarOS 4.19.2's `qemu_esp32s3`, not yet on a board.
-  `livescript check` works on SolarOS as it is (errors with their line and
-  position); `livescript run` works with the hook below (Ctrl+C stops a
-  script, nothing is left allocated after a run).
-- `livescript run` needs one host hook that SolarOS does not have yet: making
-  code written at run time visible to instruction fetch (the cache
-  maintenance the ELF loader already does for modules). See
-  [docs/host-hooks.md](docs/host-hooks.md), with a ten-line implementation.
-- The compiler runs on a 16 KB worker (the thread service's largest): large
-  scripts (thousands of lines) need more; also in docs/host-hooks.md.
+- Tested in SolarOS 4.19.2's QEMU boards, not yet on real hardware:
+  `qemu_esp32s3` (serial shell), `qemu_esp32s3_rgb` (480x320 colour) and
+  `qemu_esp32s3_mono` (300x400 black and white, the Game of Life at about 60
+  ms a generation).
+- `livescript check` works on SolarOS as it is. `livescript run` needs one
+  host hook that SolarOS does not have yet: making code written at run time
+  visible to instruction fetch (the cache maintenance the ELF loader already
+  does for modules). See [docs/host-hooks.md](docs/host-hooks.md), with a
+  ten-line implementation. Everything else uses SolarOS's public API only.
 
 ## Layout
 

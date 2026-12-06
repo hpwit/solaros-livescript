@@ -2,20 +2,18 @@ schema_version = 2
 type = "app"
 id = "livescript"
 name = "ESPLiveScript 2"
-version = "0.1.0"
+version = "0.2.0"
 description = "Compile LiveScript (a small C) to Xtensa machine code on the device, and run it."
 target = "esp32s3"
 native_abi = 1
-lifecycle_abi = 1
+lifecycle_abi = 2
 minimum_host_api_size = 24
 required_capabilities = ["psram"]
 artifact = "livescript.app.elf"
 # The 'code' service (docs/host-hooks.md) is optional: without it scripts can
-# be checked (livescript check) but not run. 'thread' is optional too: without
-# it the compiler runs on the shell's task.
+# be checked (livescript check) but not run. 'gfx' is optional too: without
+# it a script's enableGraphicMode() says so.
 required_services = [
     { name = "memory", abi = 1, minimum_struct_size = 16 },
     { name = "libc", abi = 1, minimum_struct_size = 48 },
-    { name = "time", abi = 1, minimum_struct_size = 16 },
-    { name = "storage", abi = 1, minimum_struct_size = 32 },
 ]

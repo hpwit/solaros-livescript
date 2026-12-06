@@ -71,21 +71,17 @@ An alternative with the same effect: append `publish_code` to the memory
 service, since it acts on that service's buffers. A separate service lets the
 system service report and gate it on its own.
 
-## 2. A larger stack for the compiler (wanted, not blocking)
+## 2. A larger stack (solved without a hook)
 
-The compiler is recursive; large scripts (a 5000-line game) need about 32 KB
-of stack. A synchronous command runs on the shell's task, and the thread
-service's workers take at most 16 KB, which livescript uses: enough for the
-scripts a shell command is meant for, not for the largest games. Either a
-larger `worker_start` stack (in PSRAM is fine: the compiler is not
-time-critical) or a lifecycle-2 foreground form with a declared
-`worker_stack_bytes` would lift it.
+The compiler is recursive; large scripts need about 32 KB of stack. livescript
+is a foreground app (lifecycle ABI 2) and declares a 32 KB worker in its
+manifest, within the 64 KB SolarOS allows.
 
 ## What livescript does without hooks
 
-Everything else goes through the public services: `storage` for the script
-file (the shell's working directory, Ctrl+C), the host's `write_utf8` for
-output, `time` for `millis()`/`delay()`, `memory` for the compiler's heap
-(PSRAM), `libc` for formatting, `thread` for the worker. The ELF imports
+Everything else goes through the public services: `foreground` for the
+script file, time, stopping and the screen (`console_gfx_acquire`), `gfx` for
+drawing (`blit_raster`, `text`, `present`), the host's `write_utf8` for
+output, `memory` for the compiler's heap (PSRAM), `libc` for formatting. The ELF imports
 `solar_os_native_host_v1` only, and passes `modules/espdl/verify.py` and
 `scripts/native_component_check.c`.
