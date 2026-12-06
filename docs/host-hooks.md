@@ -47,7 +47,7 @@ The implementation is ten lines, the same calls as `esp_elf_adapter.c`.
 SolarOS 4.19.2 by hand, for testing; the real change goes through
 `api/native/services.toml` and `scripts/generate_native_api.py`. With it, in
 SolarOS's `qemu_esp32s3`: `livescript run hello.sc` compiles in 228 ms and
-runs (fib(24), floats, `micros()`), `blink.sc` is stopped by Ctrl+C, and the
+runs (fib(24), floats, `micros()`), `blink.sc` is stopped (Ctrl+C then, Ctrl+] since livescript is a foreground app), and the
 managed PSRAM's free bytes are the same before and after several runs.
 
 ```c

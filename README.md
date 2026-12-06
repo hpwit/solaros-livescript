@@ -71,6 +71,7 @@ The compiler's own built-ins (`printf`, `printfln`, `alloc`, `free`,
 | `void enableGraphicMode()` | take the screen: a frame of `width` x `height` pixels |
 | `uint16_t *display`, `uint32_t width, height, stride` | the frame, RGB565, `display[y * stride + x]` |
 | `uint16_t color565(int r, int g, int b)` | a pixel's colour |
+| `uint16_t hsv2(int h, int s, int v)` | a pixel's colour from hue, saturation, value (FastLED's rainbow) |
 | `void updateDisplay()` | show the frame |
 | `void clear()` | the frame to black |
 | `void drawText(int x, int y, char *text)`, `void drawNumber(int x, int y, int n)` | text over the frame at the next `updateDisplay()` (y: the baseline) |
@@ -83,9 +84,14 @@ display SolarOS supports: 256 colours on a colour panel, black and white with
 gray patterns on e-paper and reflective LCDs. E-paper shows a frame in about a
 second.
 
-[examples/gameoflife.sc](examples/gameoflife.sc) fills the screen with
-Conway's Game of Life, cells coloured by age (black on white on a
-black-and-white display), with the generation drawn in a corner.
+The examples, from a display shell:
+
+| | |
+|---|---|
+| [gameoflife.sc](examples/gameoflife.sc) | Conway's Game of Life on the whole screen, cells coloured by age (black on white on a black-and-white display), the generation drawn in a corner |
+| [bouncingballs.sc](examples/bouncingballs.sc) | 20 balls bouncing off the edges, colours from `hsv2()` |
+| [ballshader.sc](examples/ballshader.sc) | a chrome ball over a checkerboard, ray traced by a shader: the compiler's vector code for the S3's PIE instructions, 8 pixels at a time (400x240 in the middle of the screen) |
+| [hello.sc](examples/hello.sc), [blink.sc](examples/blink.sc) | text only, from any shell |
 
 The language is in the compiler's
 [README](https://github.com/hpwit/new-parser#readme).

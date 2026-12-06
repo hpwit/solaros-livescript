@@ -201,6 +201,59 @@ static uint16_t scriptColor565(int r, int g, int b)
     return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b & 0xF8) >> 3));
 }
 
+// FastLED's hsv2rgb_rainbow(h, s, v), as an RGB565 pixel: what scripts
+// written for ESPLiveScript's other hosts call hsv2().
+static uint8_t scale8(uint8_t i, uint8_t scale) { return (uint8_t)(((uint16_t)i * (1 + scale)) >> 8); }
+static uint8_t scale8Video(uint8_t i, uint8_t scale)
+{
+    return (uint8_t)((((uint16_t)i * scale) >> 8) + ((i && scale) ? 1 : 0));
+}
+
+static uint16_t scriptHsv2(int hue, int sat, int val)
+{
+    uint8_t h = (uint8_t)hue, s = (uint8_t)sat, v = (uint8_t)val;
+    uint8_t offset8 = (uint8_t)((h & 31) << 3);
+    uint8_t third = scale8(offset8, 85), twothirds = scale8(offset8, 170);
+    uint8_t r = 0, g = 0, b = 0;
+    switch (h >> 5)
+    {
+    case 0: r = 255 - third; g = third; break;
+    case 1: r = 171; g = 85 + third; break;
+    case 2: r = 171 - twothirds; g = 170 + third; break;
+    case 3: g = 255 - third; b = third; break;
+    case 4: g = 171 - twothirds; b = 85 + twothirds; break;
+    case 5: r = third; b = 255 - third; break;
+    case 6: r = 85 + third; b = 171 - third; break;
+    default: r = 170 + third; b = 85 - third; break;
+    }
+    if (s != 255)
+    {
+        if (s == 0)
+            r = g = b = 255;
+        else
+        {
+            uint8_t desat = scale8(255 - s, 255 - s);
+            uint8_t satscale = 255 - desat;
+            r = scale8(r, satscale) + desat;
+            g = scale8(g, satscale) + desat;
+            b = scale8(b, satscale) + desat;
+        }
+    }
+    if (v != 255)
+    {
+        v = scale8Video(v, v);
+        if (v == 0)
+            r = g = b = 0;
+        else
+        {
+            r = scale8(r, v);
+            g = scale8(g, v);
+            b = scale8(b, v);
+        }
+    }
+    return scriptColor565(r, g, b);
+}
+
 static void releaseScreen()
 {
     if (surface != NULL)
@@ -262,6 +315,7 @@ static void bindAll()
     bindFunction((char *)"void", (char *)"updateDisplay", NULL, (void *)scriptUpdateDisplay);
     bindFunction((char *)"void", (char *)"clear", NULL, (void *)scriptClear);
     bindFunction((char *)"uint16_t", (char *)"color565", (char *)"int,int,int", (void *)scriptColor565);
+    bindFunction((char *)"uint16_t", (char *)"hsv2", (char *)"int,int,int", (void *)scriptHsv2);
     bindFunction((char *)"void", (char *)"drawText", (char *)"int,int,char*", (void *)scriptDrawText);
     bindFunction((char *)"void", (char *)"drawNumber", (char *)"int,int,int", (void *)scriptDrawNumber);
     bindFunction((char *)"void", (char *)"textColor", (char *)"int,int,int", (void *)scriptTextColor);

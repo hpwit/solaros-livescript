@@ -311,7 +311,7 @@ extern "C" {
 int vprintf(const char *format, va_list args)
 {
     formatAndWrite(format, args);
-    // a script printing in a loop is stopped here (Ctrl+C)
+    // a script printing in a loop is stopped here (Ctrl+])
     livescriptStopIfRequested();
     return 0;
 }
