@@ -1,0 +1,87 @@
+# Host hooks livescript needs from SolarOS
+
+livescript compiles a script to Xtensa machine code in memory and calls it,
+as ESPLiveScript always has: no ELF per script, no file. Two things are not
+in SolarOS's public SDK today.
+
+## 1. Running code written at run time (needed for `livescript run`)
+
+**What is missing.** The compiler writes a script's code into a buffer, then
+jumps to it. On the ESP32-S3 with PSRAM this already works the way SolarOS's
+ELF loader runs every module (`esp_elf_adapter.c`, `CONFIG_ELF_LOADER_LOAD_PSRAM`):
+
+1. the code is written into PSRAM through its data address (`0x3C000000 + n`);
+2. the data cache is written back over it;
+3. the instruction cache is invalidated over its instruction-bus alias
+   (`0x42000000 + n`, the same MMU page);
+4. the code is called at the alias.
+
+The memory service's `alloc()` already gives PSRAM in that window, so (1) and
+(4) need nothing new. Steps 2 and 3 are `esp_cache_msync()`, which a module
+cannot call: it imports only `solar_os_native_host_v1()`.
+
+**Proposed: a `code` service, ABI 1** (the header livescript builds with is
+[`adapter/solar_os_native_code_abi.h`](../adapter/solar_os_native_code_abi.h)):
+
+```c
+#define SOLAR_OS_NATIVE_CODE_SERVICE "code"
+#define SOLAR_OS_NATIVE_CODE_ABI 1U
+typedef struct {
+    uint32_t abi_version, struct_size;
+    /* bytes of code just written at buffer (from the memory service): data
+     * cache written back, instruction cache invalidated over its alias.
+     * Returns the address to call, or NULL if the buffer has no alias. */
+    void *(*publish)(void *buffer, size_t bytes);
+} solar_os_native_code_api_v1_t;
+```
+
+It hands out no memory and no new rights over memory: only the cache
+maintenance the ELF loader already does for module images, on a buffer the
+module owns. A firmware that does not want modules to generate code simply
+does not offer the service (or gates it, like other services, per caller);
+livescript then still installs and `livescript check` still works, and
+`livescript run` says the firmware cannot run compiled code.
+
+The implementation is ten lines, the same calls as `esp_elf_adapter.c`
+(not yet tested; the real change goes through `api/native/services.toml` and
+`scripts/generate_native_api.py`):
+
+```c
+static void *native_code_publish(void *buffer, size_t bytes)
+{
+    uintptr_t data = (uintptr_t)buffer;
+    if (buffer == NULL || bytes == 0 || data < SOC_DROM_LOW || data + bytes > SOC_DROM_HIGH)
+        return NULL;
+    if (esp_cache_msync(buffer, bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED) != ESP_OK)
+        return NULL;
+    uintptr_t run = data + (SOC_IROM_LOW - SOC_DROM_LOW);
+    uintptr_t line = CONFIG_ESP32S3_INSTRUCTION_CACHE_LINE_SIZE;
+    uintptr_t begin = run & ~(line - 1), end = (run + bytes + line - 1) & ~(line - 1);
+    if (esp_cache_msync((void *)begin, end - begin, ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_TYPE_INST) != ESP_OK)
+        return NULL;
+    return (void *)run;
+}
+```
+
+An alternative with the same effect: append `publish_code` to the memory
+service, since it acts on that service's buffers. A separate service lets the
+system service report and gate it on its own.
+
+## 2. A larger stack for the compiler (wanted, not blocking)
+
+The compiler is recursive; large scripts (a 5000-line game) need about 32 KB
+of stack. A synchronous command runs on the shell's task, and the thread
+service's workers take at most 16 KB, which livescript uses: enough for the
+scripts a shell command is meant for, not for the largest games. Either a
+larger `worker_start` stack (in PSRAM is fine: the compiler is not
+time-critical) or a lifecycle-2 foreground form with a declared
+`worker_stack_bytes` would lift it.
+
+## What livescript does without hooks
+
+Everything else goes through the public services: `storage` for the script
+file (the shell's working directory, Ctrl+C), the host's `write_utf8` for
+output, `time` for `millis()`/`delay()`, `memory` for the compiler's heap
+(PSRAM), `libc` for formatting, `thread` for the worker. The ELF imports
+`solar_os_native_host_v1` only, and passes `modules/espdl/verify.py` and
+`scripts/native_component_check.c`.

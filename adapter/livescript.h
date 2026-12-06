@@ -1,0 +1,49 @@
+// The SolarOS side of livescript: the service tables the compiler and the
+// running script go through (platform.cpp), and what main.cpp needs of it.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#include "solar_os_native_abi.h"
+#include "solar_os_native_libc_abi.h"
+#include "solar_os_native_service_abi.h"
+#include "solar_os_native_storage_abi.h"
+#include "solar_os_native_thread_abi.h"
+#include "solar_os_native_time_abi.h"
+#include "solar_os_native_code_abi.h"
+
+struct LiveScriptHost
+{
+    const solar_os_native_host_api_v1_t *host;
+    const solar_os_native_memory_api_v1_t *memory;
+    const solar_os_native_libc_api_v1_t *libc;
+    const solar_os_native_time_api_v1_t *time;
+    const solar_os_native_storage_api_v1_t *storage;
+    const solar_os_native_thread_api_v1_t *thread; // optional: a worker with its own stack
+    const solar_os_native_code_api_v1_t *code;     // optional (proposed): running compiled code
+};
+
+extern LiveScriptHost ls;
+
+// Looks the services up; false (with a message written) when a required one
+// is missing.
+bool livescriptConnect();
+
+// Text to the shell that started the command.
+void livescriptWrite(const char *text, size_t length);
+void livescriptPrint(const char *format, ...) __attribute__((format(printf, 1, 2)));
+
+// True once Ctrl+C (or the shell closing) asked the command to stop.
+bool livescriptStopRequested();
+
+// The compiler's global objects: constructed before it is used, destroyed
+// and every block it still holds given back before the command returns
+// (a synchronous command's code and data are unloaded then).
+void livescriptConstruct();
+void livescriptRelease();
+
+// The running script, for the bindings that end it when a stop is asked
+// (the compiler's own unwind, as a failed safe_mode check does).
+struct executable;
+void livescriptSetRunning(executable *ex);
+void livescriptStopIfRequested();
