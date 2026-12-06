@@ -73,14 +73,13 @@ def build(firmware, output, cc, jobs):
         local = stage / "livescript-local.o"
         # no --gc-sections here: nothing refers to the .ctors sections (the
         # compiler's global objects), which the final link keeps (layout.ld)
-        run(cc, "-nostdlib", "-r", "-Wl,-u,app_main,-u,solar_os_native_app_manifest", *objects,
+        run(cc, "-nostdlib", "-r", "-Wl,-u,main", *objects,
             "-Wl,--start-group", "-lm", "-lc", "-lgcc", "-Wl,--end-group", "-o", bundle)
-        run(prefix + "objcopy", "--keep-global-symbol=app_main", "--keep-global-symbol=solar_os_native_app_manifest",
-            "--remove-section=.eh_frame*",
+        run(prefix + "objcopy", "--keep-global-symbol=main", "--remove-section=.eh_frame*",
             "--set-section-flags", ".rodata*=alloc,load,data,contents", bundle, local)
         artifact = stage / package["artifact"]
-        run(cc, "-nostdlib", "-nostartfiles", "-shared", "-Wl,-Bsymbolic,--gc-sections,-e,app_main",
-            "-Wl,--export-dynamic-symbol=app_main,--export-dynamic-symbol=solar_os_native_app_manifest", "-Wl,-T," + str(firmware / "modules/espdl/layout.ld"),
+        run(cc, "-nostdlib", "-nostartfiles", "-shared", "-Wl,-Bsymbolic,--gc-sections,-e,main",
+            "-Wl,--export-dynamic-symbol=main", "-Wl,-T," + str(firmware / "modules/espdl/layout.ld"),
             local, "-o", artifact)
         run(prefix + "strip", "--strip-unneeded", artifact)
         verify.remove_noop_relocations(artifact)

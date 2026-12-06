@@ -47,17 +47,28 @@ bool livescriptConnect()
     ls.host = solar_os_native_host_v1();
     if (ls.host == NULL || ls.host->abi_version != SOLAR_OS_NATIVE_ABI_VERSION || ls.host->write_utf8 == NULL)
         return false;
-    ls.app = service<solar_os_native_foreground_api_v1_t>(SOLAR_OS_NATIVE_FOREGROUND_SERVICE, SOLAR_OS_NATIVE_FOREGROUND_ABI,
-                                                         THROUGH(solar_os_native_foreground_api_v1_t, resolve_path));
     ls.memory = service<solar_os_native_memory_api_v1_t>(SOLAR_OS_NATIVE_MEMORY_SERVICE, SOLAR_OS_NATIVE_MEMORY_ABI,
                                                         THROUGH(solar_os_native_memory_api_v1_t, free));
     ls.libc = service<solar_os_native_libc_api_v1_t>(SOLAR_OS_NATIVE_LIBC_SERVICE, SOLAR_OS_NATIVE_LIBC_ABI,
                                                     THROUGH(solar_os_native_libc_api_v1_t, parse_double));
+    ls.time = service<solar_os_native_time_api_v1_t>(SOLAR_OS_NATIVE_TIME_SERVICE, SOLAR_OS_NATIVE_TIME_ABI,
+                                                    THROUGH(solar_os_native_time_api_v1_t, sleep_ms));
+    ls.storage = service<solar_os_native_storage_api_v1_t>(SOLAR_OS_NATIVE_STORAGE_SERVICE, SOLAR_OS_NATIVE_STORAGE_ABI,
+                                                          THROUGH(solar_os_native_storage_api_v1_t, stop_requested));
+    ls.thread = service<solar_os_native_thread_api_v1_t>(SOLAR_OS_NATIVE_THREAD_SERVICE, SOLAR_OS_NATIVE_THREAD_ABI,
+                                                        THROUGH(solar_os_native_thread_api_v1_t, worker_join));
+    ls.lease = service<solar_os_native_display_lease_api_v1_t>(SOLAR_OS_NATIVE_DISPLAY_LEASE_SERVICE,
+                                                              SOLAR_OS_NATIVE_DISPLAY_LEASE_ABI,
+                                                              THROUGH(solar_os_native_display_lease_api_v1_t, close));
     ls.gfx = service<solar_os_native_gfx_api_v1_t>(SOLAR_OS_NATIVE_GFX_SERVICE, SOLAR_OS_NATIVE_GFX_ABI,
-                                                  THROUGH(solar_os_native_gfx_api_v1_t, present_frame));
+                                                  THROUGH(solar_os_native_gfx_api_v1_t, present));
     ls.code = service<solar_os_native_code_api_v1_t>(SOLAR_OS_NATIVE_CODE_SERVICE, SOLAR_OS_NATIVE_CODE_ABI,
                                                     THROUGH(solar_os_native_code_api_v1_t, publish));
-    const char *missing = ls.app == NULL ? "foreground" : ls.memory == NULL ? "memory" : ls.libc == NULL ? "libc" : NULL;
+    const char *missing = ls.memory == NULL    ? "memory"
+                          : ls.libc == NULL    ? "libc"
+                          : ls.time == NULL    ? "time"
+                          : ls.storage == NULL ? "storage"
+                                               : NULL;
     if (missing != NULL)
     {
         livescriptPrint("livescript: this firmware has no '%s' service\n", missing);
@@ -66,15 +77,58 @@ bool livescriptConnect()
     return true;
 }
 
+// The host writes to the shell of the task that calls it: text from the
+// worker would go nowhere. While the worker runs, its text goes into this
+// ring, which the command's own task empties into the shell
+// (livescriptDrain()). One writer and one reader: the indexes are enough.
+static char ring[8192];
+static volatile uint32_t ringHead = 0, ringTail = 0; // written, read
+static volatile bool ringOn = false;
+
+void livescriptCapture(bool on) { ringOn = on; }
+
+bool livescriptDrain()
+{
+    bool any = false;
+    while (ringTail != ringHead)
+    {
+        uint32_t head = ringHead, tail = ringTail;
+        uint32_t end = head > tail ? head : (uint32_t)sizeof(ring);
+        (void)ls.host->write_utf8(ring + tail, end - tail);
+        __sync_synchronize();
+        ringTail = end % sizeof(ring);
+        any = true;
+    }
+    return any;
+}
+
 void livescriptWrite(const char *text, size_t length)
 {
-    if (length > 0)
-        (void)ls.host->write_utf8(text, length);
+    if (!ringOn)
+    {
+        if (length > 0)
+            (void)ls.host->write_utf8(text, length);
+        return;
+    }
+    while (length > 0)
+    {
+        uint32_t head = ringHead;
+        uint32_t next = (head + 1) % sizeof(ring);
+        if (next == ringTail)
+        {
+            ls.time->sleep_ms(2); // full: the command's task is emptying it
+            continue;
+        }
+        ring[head] = *text++;
+        length--;
+        __sync_synchronize();
+        ringHead = next;
+    }
 }
 
 bool livescriptStopRequested()
 {
-    return ls.app != NULL && ls.app->stop_requested();
+    return ls.storage != NULL && ls.storage->stop_requested(ls.storage->context);
 }
 
 // ---- the heap ----
@@ -311,7 +365,7 @@ extern "C" {
 int vprintf(const char *format, va_list args)
 {
     formatAndWrite(format, args);
-    // a script printing in a loop is stopped here (Ctrl+])
+    // a script printing in a loop is stopped here (Ctrl+C)
     livescriptStopIfRequested();
     return 0;
 }
@@ -397,7 +451,7 @@ struct _reent *__getreent(void)
 // ---- ESP-IDF ----
 
 extern "C" {
-int64_t esp_timer_get_time(void) { return (int64_t)ls.app->time_us(); }
+int64_t esp_timer_get_time(void) { return ls.time->now_us(); }
 
 // The compiler writes a script's code into a PSRAM block through its data
 // address, then asks for it to be written back (C2M) and for the
@@ -444,7 +498,7 @@ BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void
 void vTaskDelete(TaskHandle_t) {}
 void vTaskSuspend(TaskHandle_t) {}
 void vTaskResume(TaskHandle_t) {}
-void vTaskDelay(TickType_t ticks) { ls.app->sleep_ms(ticks); }
+void vTaskDelay(TickType_t ticks) { ls.time->sleep_ms(ticks); }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (TaskHandle_t)&dummySemaphore; }
 TaskHandle_t xTaskGetIdleTaskHandleForCore(BaseType_t) { return NULL; }
 UBaseType_t uxTaskPriorityGet(TaskHandle_t) { return 1; }

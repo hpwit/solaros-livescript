@@ -1,6 +1,6 @@
 // Bouncing balls: livescript run bouncingballs.sc (from a display shell).
 // 20 balls of random colours and sizes bouncing off the edges of the whole
-// screen. Ctrl+] stops it. After SolarOS's asm example of the same name.
+// screen. Ctrl+C stops it. After SolarOS's asm example of the same name.
 #define max_nb_balls 100
 #define nb_balls 20
 #define rmax 30

@@ -5,20 +5,26 @@
 #include <stdint.h>
 
 #include "solar_os_native_abi.h"
-#include "solar_os_native_app_abi.h"
+#include "solar_os_native_display_lease_abi.h"
 #include "solar_os_native_gfx_abi.h"
 #include "solar_os_native_libc_abi.h"
 #include "solar_os_native_service_abi.h"
+#include "solar_os_native_storage_abi.h"
+#include "solar_os_native_thread_abi.h"
+#include "solar_os_native_time_abi.h"
 #include "solar_os_native_code_abi.h"
 
 struct LiveScriptHost
 {
     const solar_os_native_host_api_v1_t *host;
-    const solar_os_native_foreground_api_v1_t *app; // files, time, stop, the screen
     const solar_os_native_memory_api_v1_t *memory;
     const solar_os_native_libc_api_v1_t *libc;
-    const solar_os_native_gfx_api_v1_t *gfx;   // optional: graphics
-    const solar_os_native_code_api_v1_t *code; // optional (proposed): running compiled code
+    const solar_os_native_time_api_v1_t *time;
+    const solar_os_native_storage_api_v1_t *storage;    // files, the shell's directory, Ctrl+C
+    const solar_os_native_thread_api_v1_t *thread;      // optional: a worker with its own stack
+    const solar_os_native_display_lease_api_v1_t *lease; // optional: borrowing the screen
+    const solar_os_native_gfx_api_v1_t *gfx;            // optional: drawing on it
+    const solar_os_native_code_api_v1_t *code;          // optional (proposed): running compiled code
 };
 
 extern LiveScriptHost ls;
@@ -27,11 +33,15 @@ extern LiveScriptHost ls;
 // is missing.
 bool livescriptConnect();
 
-// Text to the session's terminal.
+// Text to the terminal of the shell that started the command. From the
+// worker, it waits in a buffer the command's own task empties with
+// livescriptDrain().
 void livescriptWrite(const char *text, size_t length);
+void livescriptCapture(bool on);
+bool livescriptDrain();
 void livescriptPrint(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
-// True once Ctrl+C, Ctrl+] or closing the session asked the app to stop.
+// True once Ctrl+C (or the shell closing) asked the command to stop.
 bool livescriptStopRequested();
 
 // The compiler's global objects: constructed before it is used, destroyed

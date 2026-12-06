@@ -4,7 +4,7 @@
 // 400x240, in the middle of the screen (which must be at least that big).
 // On the MaTouch, as an Arduino sketch: 20.7 ms a frame, 73.2 ms for the same
 // picture computed one pixel at a time. asmparser2's examples/matouch/
-// ShaderBall. livescript run ballshader.sc (from a display shell); Ctrl+]
+// ShaderBall. livescript run ballshader.sc (from a display shell); Ctrl+C
 // stops it.
 #define W 400
 #define H 240

@@ -7,11 +7,11 @@
 //                                      compile it and save the result (FILE.bin)
 //   livescript FILE.sc|FILE.bin        the same as run (what opening a file does)
 //
-// A foreground console app (lifecycle ABI 2, like SolarOS's lua): it runs in
-// the display shell or the serial shell, writes to that terminal, and a
-// script that calls enableGraphicMode() takes the session's screen (a display
-// shell's; a serial shell has none). The compiler, and the script, run on
-// the app's worker, with the stack the manifest declares.
+// A command (lifecycle ABI 1), like SolarOS's asm in a shell: it runs in the
+// shell that started it, display or serial, and what it prints stays in that
+// shell's terminal. A script that calls enableGraphicMode() borrows the screen
+// (display.lease) until it ends; the terminal comes back then. The compiler
+// and the script run on a worker of the thread service, for their stack.
 #include "livescript.h"
 
 #include <stdio.h>
@@ -23,31 +23,17 @@
 #include "compile_progress.h"
 #include "script_executable.h"
 
-#define LIVESCRIPT_VERSION "0.3.0"
-
-SOLAR_OS_NATIVE_APP_MANIFEST = {
-    SOLAR_OS_NATIVE_APP_MANIFEST_MAGIC,
-    SOLAR_OS_NATIVE_APP_LIFECYCLE_ABI,
-    sizeof(solar_os_native_app_manifest_v2_t),
-    SOLAR_OS_NATIVE_APP_CLASS_TUI,
-    SOLAR_OS_NATIVE_APP_CONSOLE,
-    32768,              // worker stack: the compiler recurses (a 5000-line game needs this much)
-    2,                  // worker priority
-    0,                  // internal RAM beyond the stack
-    1024U * 1024U,      // PSRAM: the compiler's tables, a script's code and data
-    20,                 // tick interval (ms)
-    "livescript",
-    "ESPLiveScript 2: compile a small C on the device and run it",
-    ".sc", // not .bin: other programs use it too
-};
+#define LIVESCRIPT_VERSION "0.4.0"
+#define WORKER_STACK 16384 // the thread service's largest
 
 // ---- the screen ----
 //
-// enableGraphicMode() takes the session's surface (console_gfx_acquire) and
+// enableGraphicMode() borrows the screen (display.lease, display0) and
 // gives the script a frame of width x height RGB565 pixels, `display`;
 // updateDisplay() shows it (gfx.blit_raster, gfx.present). Released when the
 // script ends.
 
+static solar_os_native_handle_t lease = 0;
 static solar_os_gfx_t *surface = NULL;
 static uint16_t *frame = NULL;
 static uint16_t *display = NULL; // what the script sees as `uint16_t *display`
@@ -61,20 +47,30 @@ static uint32_t width = 0, height = 0, stride = 0;
 static uint32_t monochrome = 0;
 static uint8_t *rgb888 = NULL;
 
+static void releaseScreen();
+
 static void scriptEnableGraphicMode()
 {
     if (surface != NULL)
         return;
     const char *why = NULL;
+    char busy[32] = "";
     uint16_t w = 0, h = 0;
-    if (ls.gfx == NULL || ls.app->struct_size < offsetof(solar_os_native_foreground_api_v1_t, console_gfx_release) +
-                                                      sizeof(void *) ||
-        ls.app->console_gfx_acquire == NULL)
-        why = "this firmware has no graphics for apps";
-    else if (ls.app->console_gfx_acquire(&surface) != 0 || surface == NULL)
+    if (ls.lease == NULL || ls.gfx == NULL)
+        why = "this firmware has no screen for commands (display.lease, gfx)";
+    else if (ls.lease->open("display0", "livescript", true, &lease, busy, sizeof(busy)) != 0)
+    {
+        lease = 0;
+        why = busy[0] ? "the screen is busy" : "this board has no screen";
+    }
+    else if (ls.lease->set_policy(lease, SOLAR_OS_NATIVE_DISPLAY_LEASE_BLOCK_TERMINAL,
+                                  SOLAR_OS_NATIVE_DISPLAY_LEASE_BLOCK_TERMINAL),
+             // the terminal stays off the picture, and is redrawn whole once
+             // the lease closes
+             ls.lease->gfx_acquire(lease, &surface) != 0 || surface == NULL)
     {
         surface = NULL;
-        why = "this session has no screen (a serial shell?)";
+        why = "the screen cannot be drawn on";
     }
     else if (!ls.gfx->dimensions(surface, &w, &h) || w == 0 || h == 0)
         why = "the screen's size is unknown";
@@ -83,12 +79,8 @@ static void scriptEnableGraphicMode()
         why = "no memory for the frame";
     if (why != NULL)
     {
-        if (surface != NULL)
-        {
-            (void)ls.app->console_gfx_release();
-            surface = NULL;
-        }
-        livescriptPrint("livescript: enableGraphicMode(): %s\n", why);
+        livescriptPrint("livescript: enableGraphicMode(): %s%s%s\n", why, busy[0] ? ", by " : "", busy);
+        releaseScreen();
         livescriptAbort();
     }
     width = w;
@@ -187,7 +179,6 @@ static void scriptUpdateDisplay()
     (void)ls.gfx->blit_raster(surface, &raster, 0, 0, (int)width, (int)height, NULL);
     drawQueuedText();
     ls.gfx->present(surface);
-    solar_os_native_foreground_cooperate(ls.app);
 }
 
 static void scriptClear()
@@ -257,8 +248,11 @@ static uint16_t scriptHsv2(int hue, int sat, int val)
 static void releaseScreen()
 {
     if (surface != NULL)
-        (void)ls.app->console_gfx_release();
+        (void)ls.lease->gfx_release(lease);
+    if (lease != 0)
+        (void)ls.lease->close(lease); // the terminal comes back
     surface = NULL;
+    lease = 0;
     free(frame);
     free(rgb888);
     frame = display = NULL;
@@ -275,13 +269,13 @@ static void releaseScreen()
 static uint32_t scriptMillis()
 {
     livescriptStopIfRequested();
-    return (uint32_t)(ls.app->time_us() / 1000);
+    return (uint32_t)(ls.time->now_us() / 1000);
 }
 
 static uint32_t scriptMicros()
 {
     livescriptStopIfRequested();
-    return (uint32_t)ls.app->time_us();
+    return (uint32_t)ls.time->now_us();
 }
 
 static void scriptDelay(uint32_t ms)
@@ -290,7 +284,7 @@ static void scriptDelay(uint32_t ms)
     {
         livescriptStopIfRequested();
         uint32_t slice = ms > 50 ? 50 : ms;
-        ls.app->sleep_ms(slice);
+        ls.time->sleep_ms(slice);
         ms -= slice;
     }
     livescriptStopIfRequested();
@@ -332,14 +326,15 @@ static void bindAll()
 // The whole of a file, with a 0 after it; *size gets its length.
 static char *readFile(const char *name, uint32_t *size)
 {
-    char path[160];
-    if (ls.app->resolve_path(name, path, sizeof(path)) != 0)
+    char path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    void *ctx = ls.storage->context;
+    if (ls.storage->resolve_path(ctx, name, path, sizeof(path)) != 0)
     {
         livescriptPrint("livescript: %s: no such path\n", name);
         return NULL;
     }
     *size = 0;
-    if (ls.app->file_size(path, size) != 0)
+    if (ls.storage->file_size(ctx, path, size) != 0)
     {
         livescriptPrint("livescript: %s: cannot read it\n", path);
         return NULL;
@@ -353,9 +348,9 @@ static char *readFile(const char *name, uint32_t *size)
     uint32_t done = 0;
     while (done < *size)
     {
-        size_t want = *size - done > 32768 ? 32768 : *size - done;
+        size_t want = *size - done > SOLAR_OS_NATIVE_STORAGE_READ_MAX ? SOLAR_OS_NATIVE_STORAGE_READ_MAX : *size - done;
         size_t got = 0;
-        if (ls.app->read_file(path, done, data + done, want, &got) != 0 || got == 0)
+        if (ls.storage->read_file(ctx, path, done, data + done, want, &got) != 0 || got == 0)
         {
             livescriptPrint("livescript: %s: read failed at byte %u\n", path, (unsigned)done);
             free(data);
@@ -373,13 +368,8 @@ static bool endsWith(const char *s, const char *suffix)
     return n >= m && strcmp(s + n - m, suffix) == 0;
 }
 
-// the host's other work goes on during a long compile
-static void compileProgress(int, const char *, void *)
-{
-    solar_os_native_foreground_cooperate(ls.app);
-}
 
-static unsigned msSince(uint64_t t0) { return (unsigned)((ls.app->time_us() - t0) / 1000); }
+static unsigned msSince(uint64_t t0) { return (unsigned)((ls.time->now_us() - t0) / 1000); }
 
 // ---- the commands ----
 
@@ -390,7 +380,7 @@ static int check(const char *name)
     char *text = readFile(name, &size);
     if (text == NULL)
         return 1;
-    uint64_t t0 = ls.app->time_us();
+    uint64_t t0 = ls.time->now_us();
     bool ok = checkScript(text);
     free(text);
     if (ok)
@@ -419,8 +409,8 @@ static int compile(const char *name, const char *out)
         strcpy(outName + n, ".bin");
         out = outName;
     }
-    char path[160];
-    if (ls.app->resolve_path(out, path, sizeof(path)) != 0)
+    char path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    if (ls.storage->resolve_path(ls.storage->context, out, path, sizeof(path)) != 0)
     {
         livescriptPrint("livescript: %s: no such path\n", out);
         return 1;
@@ -429,14 +419,14 @@ static int compile(const char *name, const char *out)
     char *text = readFile(name, &size);
     if (text == NULL)
         return 1;
-    uint64_t t0 = ls.app->time_us();
+    uint64_t t0 = ls.time->now_us();
     uint32_t binSize = 0;
     uint8_t *bin = parseScriptToBinary(text, &binSize);
     free(text);
     if (bin == NULL)
         return 1; // the compiler has said why
     unsigned ms = msSince(t0);
-    int err = ls.app->replace_file(path, bin, binSize);
+    int err = ls.storage->replace_file(ls.storage->context, path, bin, binSize);
     free(bin);
     if (err != 0)
     {
@@ -459,7 +449,7 @@ static int run(const char *name)
     // scripts' code in PSRAM, run through its instruction alias (the code
     // service makes it visible to instruction fetch)
     setScriptCodeMemory(SCRIPT_CODE_PSRAM);
-    uint64_t t0 = ls.app->time_us();
+    uint64_t t0 = ls.time->now_us();
     ScriptExecutable exec = binary ? createExecutableFromBuffer((const uint8_t *)data, size) : parseScript(data);
     free(data);
     if (!exec.isExeExists())
@@ -486,76 +476,82 @@ static void usage()
         livescriptPrint("This firmware has no 'code' service: scripts can be checked and compiled, not run.\n");
 }
 
-// Started from a display shell, livescript is a session of its own, which
-// closes when it returns, and whatever it printed with it. So it says how it
-// ended and waits for a key (as SolarOS's own error screens do); Ctrl+] or
-// closing the session does not wait.
-static int finish(int status, const char *outcome)
+struct Job
 {
-    ls.app->set_exit_code(status);
-    if (livescriptStopRequested())
-        return status;
-    livescriptPrint("\n-- %s -- press a key to close --", outcome);
-    while (!livescriptStopRequested())
-    {
-        solar_os_native_foreground_key_v1_t key;
-        bool available = false;
-        if (ls.app->read_key(&key, &available) != 0)
-            break;
-        if (available && !key.reset && key.action == SOLAR_OS_NATIVE_FOREGROUND_KEY_PRESS)
-            break;
-        if (!available)
-            ls.app->sleep_ms(20);
-    }
-    livescriptPrint("\n");
-    return status;
+    const char *command, *name, *out;
+    int status;
+    volatile bool done;
+};
+
+static void work(Job *job)
+{
+    livescriptConstruct();
+    bindAll(); // a saved binary finds its names when it is loaded
+    job->status = strcmp(job->command, "check") == 0     ? check(job->name)
+                  : strcmp(job->command, "compile") == 0 ? compile(job->name, job->out)
+                                                         : run(job->name);
+    releaseScreen();
 }
 
-extern "C" __attribute__((visibility("default"))) int app_main(int argc, char **argv)
+static void workOnWorker(void *arg)
+{
+    Job *job = (Job *)arg;
+    work(job);
+    job->done = true;
+}
+
+extern "C" __attribute__((visibility("default"))) int main(int argc, char **argv)
 {
     if (!livescriptConnect())
         return 1;
-    const char *command = NULL, *name = NULL, *out = NULL;
+    Job job = {NULL, NULL, NULL, 1, false};
     bool bad = false;
     if (argc == 2 && (endsWith(argv[1], ".sc") || endsWith(argv[1], ".bin")))
     {
-        command = "run"; // livescript FILE: what opening a file does
-        name = argv[1];
+        job.command = "run";
+        job.name = argv[1];
     }
     else if (argc >= 3)
     {
-        command = argv[1];
-        name = argv[2];
-        if (strcmp(command, "compile") == 0 && argc == 5 && strcmp(argv[3], "-o") == 0)
-            out = argv[4];
-        else if (argc != 3 ||
-                 (strcmp(command, "run") != 0 && strcmp(command, "check") != 0 && strcmp(command, "compile") != 0))
+        job.command = argv[1];
+        job.name = argv[2];
+        if (strcmp(job.command, "compile") == 0 && argc == 5 && strcmp(argv[3], "-o") == 0)
+            job.out = argv[4];
+        else if (argc != 3 || (strcmp(job.command, "run") != 0 && strcmp(job.command, "check") != 0 &&
+                               strcmp(job.command, "compile") != 0))
             bad = true;
     }
     else
         bad = argc >= 2;
-    if (command == NULL || bad)
+    if (job.command == NULL || bad)
     {
         usage();
-        return finish(bad ? 2 : 0, bad ? "unknown command" : "livescript");
+        return bad ? 2 : 0;
     }
-    if (strcmp(command, "run") == 0 && ls.code == NULL)
+    if (strcmp(job.command, "run") == 0 && ls.code == NULL)
     {
         livescriptPrint("livescript: this firmware cannot run compiled code yet (no 'code' service); "
                         "'livescript check %s' compiles it\n",
-                        name);
-        return finish(1, "cannot run");
+                        job.name);
+        return 1;
     }
-    livescriptConstruct();
-    bindAll(); // a saved binary finds its names when it is loaded
-    setCompileProgress(compileProgress, NULL);
-    int status = strcmp(command, "check") == 0     ? check(name)
-                 : strcmp(command, "compile") == 0 ? compile(name, out)
-                                                   : run(name);
-    releaseScreen();
+    void *worker = NULL;
+    livescriptCapture(true);
+    if (ls.thread != NULL && ls.thread->worker_start(&worker, workOnWorker, &job, WORKER_STACK, 1) == 0)
+    {
+        // the worker's text reaches the shell from this task
+        while (!job.done)
+            if (!livescriptDrain())
+                ls.time->sleep_ms(10);
+        ls.thread->worker_join(worker);
+        livescriptCapture(false);
+        livescriptDrain();
+    }
+    else
+    {
+        livescriptCapture(false);
+        work(&job); // on the shell's own task
+    }
     livescriptRelease();
-    const char *outcome = status == 0                     ? (strcmp(command, "run") == 0 ? "the script has ended" : "done")
-                          : strcmp(command, "run") == 0    ? "the script stopped, see above"
-                                                           : "failed, see above";
-    return finish(status, outcome);
+    return job.status;
 }

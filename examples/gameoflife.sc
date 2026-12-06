@@ -5,7 +5,7 @@
 // Cells of 4x4 pixels; a cell's colour is its age, yellow when it is born,
 // through red, to blue for the ones that have stayed alive a long time. The
 // edges wrap around. Every 1000 generations a new random world is seeded.
-// The terminal gets the speed every 100 generations. Ctrl+] stops it. On a
+// The terminal gets the speed every 100 generations. Ctrl+C stops it. On a
 // black-and-white display (monochrome is 1), black cells on white.
 
 uint8_t world[40000];   // a cell's age: 0 dead, 1..255 alive

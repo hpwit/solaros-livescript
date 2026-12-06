@@ -26,8 +26,7 @@ cp livescript.app.elf /modules/apps/livescript.elf
 `/modules` is on the storage volume SolarOS installs packages on (`/` on the
 internal flash; `disk status` shows it). `livescript` is then a command from
 any directory. If `load livescript.app.elf` was used since the last start,
-restart first: SolarOS keeps an app's identity until then, and refuses a
-second copy of it ("not available in the current state"). Without
+restart first if SolarOS says "not available in the current state". Without
 installing, `load PATH/livescript.app.elf run blink.sc` works too.
 
 | Command | What it does |
@@ -37,21 +36,23 @@ installing, `load PATH/livescript.app.elf run blink.sc` works too.
 | `livescript compile FILE.sc` | compiles it and saves the result to `FILE.bin` (next to the script) |
 | `livescript compile FILE.sc -o OUT.bin` | the same, to `OUT.bin` |
 | `livescript run FILE.bin` | loads a saved script and calls its `main()`, without compiling |
-| `livescript FILE.sc`, `livescript FILE.bin` | `run` (opening a `.sc` file in the Files app does this) |
+| `livescript FILE.sc`, `livescript FILE.bin` | `run` |
 
 A saved `.bin` is the compiler's own format (`parseScriptToBinary()`): the
 script's machine code, its data, and the names it uses from SolarOS, which
 are bound again when it is loaded. Loading takes milliseconds where compiling
 a large game takes seconds, and needs no compiler memory. `compile` works on
 any SolarOS; running a `.bin`, like running a `.sc`, needs the `code` hook
-below. A `.bin` is for the livescript version that made it. Ctrl+] stops a running script at its next `delay()`, `millis()`,
-`micros()`, `printf()` or `updateDisplay()`.
+below. A `.bin` is for the livescript version that made it. Ctrl+C stops a running script at its next `delay()`, `millis()`, `micros()`,
+`printf()` or `updateDisplay()`.
 
-It is a foreground console app, like SolarOS's `lua`: from a display shell
-or a serial shell, `printf` goes to that shell's terminal, and a script that
-calls `enableGraphicMode()` takes the session's screen (a serial shell has
-none). The compiler gets a 32 KB stack, enough for games of thousands of
-lines.
+It is a command, like `asm` in a shell: it runs in the shell that started it,
+display or serial, and what the script prints stays in that shell's terminal.
+A script that calls `enableGraphicMode()` borrows the screen (SolarOS's
+`display.lease`) while it runs, even from a serial shell; the terminal is
+drawn again, whole, when it ends. The compiler runs on a 16 KB worker (the
+thread service's largest): enough for ordinary scripts, not for games of
+thousands of lines (see docs/host-hooks.md).
 
 Like every ESPLiveScript host, it compiles to machine code in RAM and runs it
 there: no file per script. ESP32-S3 with PSRAM only, which SolarOS's native
@@ -68,7 +69,7 @@ The compiler's own built-ins (`printf`, `printfln`, `alloc`, `free`,
 | `uint32_t millis()`, `uint32_t micros()` | time since the start |
 | `void delay(uint32_t ms)` | wait |
 | `uint32_t rand(uint32_t n)` | 0..n-1 |
-| `void enableGraphicMode()` | take the screen: a frame of `width` x `height` pixels |
+| `void enableGraphicMode()` | borrow the screen: a frame of `width` x `height` pixels |
 | `uint16_t *display`, `uint32_t width, height, stride` | the frame, RGB565, `display[y * stride + x]` |
 | `uint16_t color565(int r, int g, int b)` | a pixel's colour |
 | `uint16_t hsv2(int h, int s, int v)` | a pixel's colour from hue, saturation, value (FastLED's rainbow) |
@@ -78,9 +79,9 @@ The compiler's own built-ins (`printf`, `printfln`, `alloc`, `free`,
 | `void textColor(int r, int g, int b)` | their colour |
 | `uint32_t monochrome` | 1 on a black-and-white display |
 
-The frame goes to the screen through SolarOS's own drawing surface
-(`gfx.blit_raster`, `gfx.text`, `gfx.present`), which converts it for every
-display SolarOS supports: 256 colours on a colour panel, black and white with
+The frame goes to the screen through the lease's drawing surface
+(`gfx.blit_raster`, `gfx.text`, `gfx.present`), which SolarOS converts for
+every display it supports: 256 colours on a colour panel, black and white with
 gray patterns on e-paper and reflective LCDs. E-paper shows a frame in about a
 second.
 

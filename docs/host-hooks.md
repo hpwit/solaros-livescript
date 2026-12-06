@@ -47,7 +47,7 @@ The implementation is ten lines, the same calls as `esp_elf_adapter.c`.
 SolarOS 4.19.2 by hand, for testing; the real change goes through
 `api/native/services.toml` and `scripts/generate_native_api.py`. With it, in
 SolarOS's `qemu_esp32s3`: `livescript run hello.sc` compiles in 228 ms and
-runs (fib(24), floats, `micros()`), `blink.sc` is stopped (Ctrl+C then, Ctrl+] since livescript is a foreground app), and the
+runs (fib(24), floats, `micros()`), `blink.sc` is stopped (Ctrl+C), and the
 managed PSRAM's free bytes are the same before and after several runs.
 
 ```c
@@ -71,17 +71,24 @@ An alternative with the same effect: append `publish_code` to the memory
 service, since it acts on that service's buffers. A separate service lets the
 system service report and gate it on its own.
 
-## 2. A larger stack (solved without a hook)
+## 2. A larger stack for the compiler (wanted, not blocking)
 
-The compiler is recursive; large scripts need about 32 KB of stack. livescript
-is a foreground app (lifecycle ABI 2) and declares a 32 KB worker in its
-manifest, within the 64 KB SolarOS allows.
+The compiler is recursive; large scripts (a 5000-line game) need about 32 KB
+of stack. livescript is a command, so that its output stays in the shell
+like any command's; a command runs on the shell's task, and the thread
+service's workers take at most 16 KB, which livescript uses: enough for the
+scripts a shell command is meant for, not for the largest games. A larger
+`worker_start` stack (in PSRAM is fine: the compiler is not time-critical)
+would lift it. (As a foreground app livescript could declare 32 KB, but a
+foreground app is a session of its own, and its output goes with it.)
 
 ## What livescript does without hooks
 
-Everything else goes through the public services: `foreground` for the
-script file, time, stopping and the screen (`console_gfx_acquire`), `gfx` for
-drawing (`blit_raster`, `text`, `present`), the host's `write_utf8` for
-output, `memory` for the compiler's heap (PSRAM), `libc` for formatting. The ELF imports
+Everything else goes through the public services: `storage` for the script
+file (the shell's working directory, Ctrl+C), `time`, `thread` for the
+worker, `display.lease` to borrow the screen (with `BLOCK_TERMINAL`, so the
+terminal is redrawn when it is given back), `gfx` for drawing (`blit_raster`,
+`text`, `present`), the host's `write_utf8` for output, `memory` for the
+compiler's heap (PSRAM), `libc` for formatting. The ELF imports
 `solar_os_native_host_v1` only, and passes `modules/espdl/verify.py` and
 `scripts/native_component_check.c`.
