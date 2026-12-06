@@ -486,6 +486,31 @@ static void usage()
         livescriptPrint("This firmware has no 'code' service: scripts can be checked and compiled, not run.\n");
 }
 
+// Started from a display shell, livescript is a session of its own, which
+// closes when it returns, and whatever it printed with it. So it says how it
+// ended and waits for a key (as SolarOS's own error screens do); Ctrl+] or
+// closing the session does not wait.
+static int finish(int status, const char *outcome)
+{
+    ls.app->set_exit_code(status);
+    if (livescriptStopRequested())
+        return status;
+    livescriptPrint("\n-- %s -- press a key to close --", outcome);
+    while (!livescriptStopRequested())
+    {
+        solar_os_native_foreground_key_v1_t key;
+        bool available = false;
+        if (ls.app->read_key(&key, &available) != 0)
+            break;
+        if (available && !key.reset && key.action == SOLAR_OS_NATIVE_FOREGROUND_KEY_PRESS)
+            break;
+        if (!available)
+            ls.app->sleep_ms(20);
+    }
+    livescriptPrint("\n");
+    return status;
+}
+
 extern "C" __attribute__((visibility("default"))) int app_main(int argc, char **argv)
 {
     if (!livescriptConnect())
@@ -512,16 +537,14 @@ extern "C" __attribute__((visibility("default"))) int app_main(int argc, char **
     if (command == NULL || bad)
     {
         usage();
-        ls.app->set_exit_code(bad ? 2 : 0);
-        return bad ? 2 : 0;
+        return finish(bad ? 2 : 0, bad ? "unknown command" : "livescript");
     }
     if (strcmp(command, "run") == 0 && ls.code == NULL)
     {
         livescriptPrint("livescript: this firmware cannot run compiled code yet (no 'code' service); "
                         "'livescript check %s' compiles it\n",
                         name);
-        ls.app->set_exit_code(1);
-        return 1;
+        return finish(1, "cannot run");
     }
     livescriptConstruct();
     bindAll(); // a saved binary finds its names when it is loaded
@@ -531,6 +554,8 @@ extern "C" __attribute__((visibility("default"))) int app_main(int argc, char **
                                                    : run(name);
     releaseScreen();
     livescriptRelease();
-    ls.app->set_exit_code(status);
-    return status;
+    const char *outcome = status == 0                     ? (strcmp(command, "run") == 0 ? "the script has ended" : "done")
+                          : strcmp(command, "run") == 0    ? "the script stopped, see above"
+                                                           : "failed, see above";
+    return finish(status, outcome);
 }
