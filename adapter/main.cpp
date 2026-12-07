@@ -45,6 +45,8 @@ static const uint32_t workerStacks[] = {16384, 14336, 12288};
 // new back buffer starts as a copy of the screen): no conversion, all 65536
 // colours, and setPixelSize() as on solarOSmatouch.
 // The lease is still taken, for its BLOCK_TERMINAL policy.
+// enableDirectGraphicMode() instead borrows RGB565 buffers from the lease's
+// frame presenter. updateDisplay() queues the buffer and returns the next one.
 
 static solar_os_native_handle_t lease = 0;
 static solar_os_gfx_t *surface = NULL;
@@ -60,6 +62,8 @@ static uint32_t width = 0, height = 0, stride = 0;
 static uint32_t monochrome = 0;
 static uint8_t *rgb888 = NULL;
 static bool direct = false; // drawing into the panel's frame buffer (ls.fb)
+static uint8_t *leasedPixels = NULL; // writable buffer from the RGB565 presenter
+static uint32_t leasedSubmissions = 0;
 // With the panel's frame buffer, updateDisplay() swaps the two buffers, as
 // the MaTouch sketches and solarOSmatouch did: the next back buffer holds the
 // frame before last. keepFrame(1): it starts as a copy of the screen instead,
@@ -69,14 +73,49 @@ static bool keepFrame = false;
 
 static void releaseScreen();
 
-static void scriptEnableGraphicMode()
+static int openLeasedFrames(uint16_t w, uint16_t h)
 {
-    if (surface != NULL)
+    const auto *api = ls.lease;
+    if (api->struct_size < offsetof(solar_os_native_display_lease_api_v1_t, frames_take_stats)
+                               + sizeof(api->frames_take_stats) ||
+        !api->frames_open || !api->frames_acquire || !api->frames_exchange ||
+        !api->frames_release || !api->frames_take_stats ||
+        !ls.gfx->supports_frame_format ||
+        !ls.gfx->supports_frame_format(surface, SOLAR_OS_DISPLAY_FORMAT_RGB565) ||
+        w > UINT16_MAX / sizeof(uint16_t))
+        return SOLAR_OS_NATIVE_ERROR_NOT_SUPPORTED;
+
+    int result = api->gfx_release(lease);
+    if (result != 0)
+        return result;
+    surface = NULL;
+
+    solar_os_frame_presenter_options_v1_t options = {};
+    options.format = SOLAR_OS_DISPLAY_FORMAT_RGB565;
+    options.width = w;
+    options.height = h;
+    options.stride = w * sizeof(uint16_t);
+    result = api->frames_open(lease, &options);
+    if (result != 0)
+        return result;
+
+    size_t bytes = 0;
+    result = api->frames_acquire(lease, &leasedPixels, &bytes);
+    if (result == 0 && bytes != (size_t)options.stride * h)
+        return SOLAR_OS_NATIVE_ERROR_INVALID_SIZE;
+    return result;
+}
+
+static void enableGraphics(bool leasedFrames)
+{
+    if (surface != NULL || leasedPixels != NULL)
         return;
     const char *why = NULL;
     char busy[32] = "";
     uint16_t w = 0, h = 0;
     uint32_t fbWidth = 0, fbHeight = 0, fbStride = 0;
+    const uint32_t policy = SOLAR_OS_NATIVE_DISPLAY_LEASE_BLOCK_TERMINAL |
+        (leasedFrames ? SOLAR_OS_NATIVE_DISPLAY_LEASE_LOCK_ORIENTATION : 0U);
     if (ls.lease == NULL || ls.gfx == NULL)
         why = "this firmware has no screen for commands (display.lease, gfx)";
     else if (ls.lease->open("display0", "livescript", true, &lease, busy, sizeof(busy)) != 0)
@@ -84,8 +123,7 @@ static void scriptEnableGraphicMode()
         lease = 0;
         why = busy[0] ? "the screen is busy" : "this board has no screen";
     }
-    else if (ls.lease->set_policy(lease, SOLAR_OS_NATIVE_DISPLAY_LEASE_BLOCK_TERMINAL,
-                                  SOLAR_OS_NATIVE_DISPLAY_LEASE_BLOCK_TERMINAL),
+    else if (ls.lease->set_policy(lease, policy, policy),
              // the terminal stays off the picture, and is redrawn whole once
              // the lease closes
              ls.lease->gfx_acquire(lease, &surface) != 0 || surface == NULL)
@@ -95,6 +133,11 @@ static void scriptEnableGraphicMode()
     }
     else if (!ls.gfx->dimensions(surface, &w, &h) || w == 0 || h == 0)
         why = "the screen's size is unknown";
+    else if (leasedFrames)
+    {
+        if (openLeasedFrames(w, h) != 0)
+            why = "could not open the RGB565 frame presenter";
+    }
     else if (ls.fb != NULL && ls.fb->acquire(&fbWidth, &fbHeight, &fbStride) == 0)
         direct = true;
     else if ((frame = (uint16_t *)calloc((size_t)w * h, sizeof(uint16_t))) == NULL ||
@@ -102,9 +145,19 @@ static void scriptEnableGraphicMode()
         why = "no memory for the frame";
     if (why != NULL)
     {
-        livescriptPrint("livescript: enableGraphicMode(): %s%s%s\n", why, busy[0] ? ", by " : "", busy);
+        livescriptPrint("livescript: %s(): %s%s%s\n",
+                        leasedFrames ? "enableDirectGraphicMode" : "enableGraphicMode",
+                        why, busy[0] ? ", by " : "", busy);
         releaseScreen();
         livescriptAbort();
+        return;
+    }
+    if (leasedFrames)
+    {
+        width = stride = w;
+        height = h;
+        display = reinterpret_cast<uint16_t *>(leasedPixels);
+        return;
     }
     if (direct)
     {
@@ -122,6 +175,9 @@ static void scriptEnableGraphicMode()
     solar_os_display_format_t f = ls.gfx->format(surface);
     monochrome = f == SOLAR_OS_DISPLAY_FORMAT_MONO1 || f == SOLAR_OS_DISPLAY_FORMAT_INDEX2;
 }
+
+static void scriptEnableGraphicMode() { enableGraphics(false); }
+static void scriptEnableDirectGraphicMode() { enableGraphics(true); }
 
 // ---- text on the screen ----
 //
@@ -310,6 +366,19 @@ static void showDirect()
 static void scriptUpdateDisplay()
 {
     livescriptStopIfRequested();
+    if (leasedPixels != NULL)
+    {
+        int result = ls.lease->frames_exchange(lease, &leasedPixels);
+        if (result != 0)
+        {
+            livescriptPrint("livescript: direct frame exchange failed (%d)\n", result);
+            livescriptAbort();
+            return;
+        }
+        display = reinterpret_cast<uint16_t *>(leasedPixels);
+        ++leasedSubmissions;
+        return;
+    }
     if (direct)
     {
         showDirect();
@@ -425,6 +494,21 @@ static uint16_t scriptHsv2(int hue, int sat, int val)
 
 static void releaseScreen()
 {
+    if (leasedPixels != NULL)
+    {
+        solar_os_native_frame_presenter_stats_v1_t stats = {};
+        if (leasedSubmissions && ls.lease->frames_take_stats(lease, &stats) == 0)
+        {
+            const unsigned mean = stats.presented_frames ?
+                (unsigned)(stats.present_us / stats.presented_frames) : 0U;
+            livescriptPrint("Direct presenter: %u submitted, %u presented, %u replaced, %u us/presented frame, error %d\n",
+                            (unsigned)leasedSubmissions, (unsigned)stats.presented_frames,
+                            (unsigned)stats.replaced_frames, mean, stats.last_error);
+        }
+        (void)ls.lease->frames_release(lease, leasedPixels);
+        leasedPixels = NULL;
+        leasedSubmissions = 0;
+    }
     if (direct)
         ls.fb->release(); // before the lease: the terminal is redrawn after it
     direct = false;
@@ -489,6 +573,7 @@ static void bindAll()
     bindFunction((char *)"void", (char *)"delay", (char *)"uint32_t", (void *)scriptDelay);
     bindFunction((char *)"uint32_t", (char *)"rand", (char *)"uint32_t", (void *)scriptRand);
     bindFunction((char *)"void", (char *)"enableGraphicMode", NULL, (void *)scriptEnableGraphicMode);
+    bindFunction((char *)"void", (char *)"enableDirectGraphicMode", NULL, (void *)scriptEnableDirectGraphicMode);
     bindFunction((char *)"void", (char *)"updateDisplay", NULL, (void *)scriptUpdateDisplay);
     bindFunction((char *)"void", (char *)"clear", NULL, (void *)scriptClear);
     bindFunction((char *)"void", (char *)"keepFrame", (char *)"int", (void *)scriptKeepFrame);

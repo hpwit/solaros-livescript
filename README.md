@@ -70,6 +70,7 @@ The compiler's own built-ins (`printf`, `printfln`, `alloc`, `free`,
 | `void delay(uint32_t ms)` | wait |
 | `uint32_t rand(uint32_t n)` | 0..n-1 |
 | `void enableGraphicMode()` | borrow the screen: a frame of `width` x `height` pixels |
+| `void enableDirectGraphicMode()` | borrow an RGB565 frame from the SolarOS presenter on a compatible display |
 | `uint16_t *display`, `uint32_t width, height, stride` | the frame, RGB565, `display[y * stride + x]` |
 | `uint16_t color565(int r, int g, int b)` | a pixel's colour |
 | `uint16_t hsv2(int h, int s, int v)` | a pixel's colour from hue, saturation, value (FastLED's rainbow) |
@@ -87,6 +88,14 @@ every display it supports: 256 colours on a colour panel, black and white with
 gray patterns on e-paper and reflective LCDs. E-paper shows a frame in about a
 second.
 
+`enableDirectGraphicMode()` uses the RGB565 frame presenter in
+`display.lease`. Write a full frame in LCD byte order using `rgb565swap()`
+in shaders. `updateDisplay()` queues the frame and replaces `display` with
+the next writable buffer. Use the current `display` pointer for each frame.
+The presenter can replace a queued frame when a newer frame arrives, so the
+command reports submitted, presented and replaced frame counts on exit.
+Use `enableGraphicMode()` for text overlays and retained drawing.
+
 On a panel with its own frame buffers, and a firmware with the proposed
 `framebuffer` service (see [docs/host-hooks.md](docs/host-hooks.md)),
 `display` is the panel's back buffer itself and `updateDisplay()` swaps the
@@ -103,6 +112,7 @@ The examples, from a display shell:
 | [gameoflife.sc](examples/gameoflife.sc) | Conway's Game of Life on the whole screen, cells coloured by age (black on white on a black-and-white display), the generation drawn in a corner |
 | [bouncingballs.sc](examples/bouncingballs.sc) | 20 balls bouncing off the edges, colours from `hsv2()` |
 | [ballshader.sc](examples/ballshader.sc) | a chrome ball over a checkerboard, ray traced by a shader: the compiler's vector code for the S3's PIE instructions, 8 pixels at a time (400x240, each pixel 2x2 with the panel's frame buffer, else in the middle of the screen) |
+| [mandelbrot_direct.sc](examples/mandelbrot_direct.sc) | a 500-frame Mandelbrot zoom using the RGB565 frame presenter. Reports shader time, buffer exchange time and the presenter frame counts |
 | [hello.sc](examples/hello.sc), [blink.sc](examples/blink.sc) | text only, from any shell |
 
 The language is in the compiler's
