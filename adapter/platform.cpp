@@ -64,6 +64,9 @@ bool livescriptConnect()
                                                   THROUGH(solar_os_native_gfx_api_v1_t, present));
     ls.code = service<solar_os_native_code_api_v1_t>(SOLAR_OS_NATIVE_CODE_SERVICE, SOLAR_OS_NATIVE_CODE_ABI,
                                                     THROUGH(solar_os_native_code_api_v1_t, publish));
+    ls.fb = service<solar_os_native_framebuffer_api_v1_t>(SOLAR_OS_NATIVE_FRAMEBUFFER_SERVICE,
+                                                         SOLAR_OS_NATIVE_FRAMEBUFFER_ABI,
+                                                         THROUGH(solar_os_native_framebuffer_api_v1_t, set_pixel_size));
     const char *missing = ls.memory == NULL    ? "memory"
                           : ls.libc == NULL    ? "libc"
                           : ls.time == NULL    ? "time"
@@ -457,16 +460,20 @@ int64_t esp_timer_get_time(void) { return ls.time->now_us(); }
 // address, then asks for it to be written back (C2M) and for the
 // instruction cache over its alias to be invalidated (M2C, INST): both are
 // the host's publish() (docs/host-hooks.md).
+//
+// The compiler does not look at what this returns: a publish() that fails is
+// remembered here, and the command does not run the script (main.cpp, run()),
+// whose code the instruction bus would not see (or see stale).
+static bool codePublishFailed = false;
+
 esp_err_t esp_cache_msync(void *addr, size_t size, int flags)
 {
     if ((flags & ESP_CACHE_MSYNC_FLAG_DIR_C2M) == 0)
         return ESP_OK;
-    if (ls.code == NULL)
-        return -1;
-    void *run = ls.code->publish(addr, size);
-    if (run != (void *)((uintptr_t)addr + (SOC_IROM_LOW - SOC_DROM_LOW)))
+    void *run = ls.code != NULL ? ls.code->publish(addr, size) : NULL;
+    if (run == NULL || run != (void *)((uintptr_t)addr + (SOC_IROM_LOW - SOC_DROM_LOW)))
     {
-        livescriptPrint("livescript: the code at %p cannot run (no instruction alias)\n", addr);
+        codePublishFailed = true;
         return -1;
     }
     return ESP_OK;
@@ -542,4 +549,12 @@ void livescriptAbort()
         running = NULL;
         longjmp(*(jmp_buf *)ex->runtimeUnwind, 1);
     }
+}
+
+bool livescriptCodePublished(bool reset)
+{
+    const bool ok = !codePublishFailed;
+    if (reset)
+        codePublishFailed = false;
+    return ok;
 }

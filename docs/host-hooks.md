@@ -40,7 +40,11 @@ maintenance the ELF loader already does for module images, on a buffer the
 module owns. A firmware that does not want modules to generate code simply
 does not offer the service (or gates it, like other services, per caller);
 livescript then still installs and `livescript check` still works, and
-`livescript run` says the firmware cannot run compiled code.
+`livescript run` says the firmware cannot run compiled code. When the
+service is there but `publish()` refuses a buffer (returns NULL, or an
+address other than the buffer's alias), livescript does not run the script:
+`livescript run` says the code cannot run, frees it and fails, instead of
+jumping to code the instruction bus would not see.
 
 The implementation is ten lines, the same calls as `esp_elf_adapter.c`.
 [`host-hooks/code-service.patch`](host-hooks/code-service.patch) adds it to
@@ -70,6 +74,39 @@ static void *native_code_publish(void *buffer, size_t bytes)
 An alternative with the same effect: append `publish_code` to the memory
 service, since it acts on that service's buffers. A separate service lets the
 system service report and gate it on its own.
+
+## 3. The panel's frame buffer (optional, for speed)
+
+Without it, a frame goes through `gfx`: converted to RGB888 for
+`blit_raster`, which maps every pixel to the 256 colours of the session's
+surface, which the display driver converts back to RGB565. On the MaTouch
+7" (800x480) that is about 0.6 s a frame. A panel driver that keeps its own
+frame buffers (the MaTouch's, LovyanGFX's Bus_RGB) can hand the back buffer
+to the program instead, as the board's Arduino sketches use it:
+
+```c
+#define SOLAR_OS_NATIVE_FRAMEBUFFER_SERVICE "framebuffer"
+#define SOLAR_OS_NATIVE_FRAMEBUFFER_ABI 1U
+typedef struct {
+    uint32_t abi_version, struct_size;
+    int (*acquire)(uint32_t *width, uint32_t *height, uint32_t *stride);
+    uint16_t *(*back)(void);           /* where to draw now */
+    void (*show)(int keep);            /* swap at the next vertical blank */
+    void (*release)(void);             /* the terminal is redrawn */
+    int (*set_pixel_size)(uint32_t size, uint32_t *width, uint32_t *height);
+} solar_os_native_framebuffer_api_v1_t;
+```
+
+(full comments in `adapter/solar_os_native_framebuffer_abi.h`). Pixels are
+native RGB565: the driver routes the panel's data lines for them while the
+program holds it. livescript still takes a display lease with
+`BLOCK_TERMINAL`, so the terminal stays off the picture. The service is
+looked up by name; without it livescript uses `gfx` as before. On the
+MaTouch: `ballshader.sc` 20 ms a frame, the Game of Life 128 -> 51 ms a
+generation once the copy into the next buffer was made optional.
+
+The driver side is being prepared in the `matouch-display` branch of
+[hpwit/solar_os](https://github.com/hpwit/solar_os) (not published yet).
 
 ## 2. A larger stack for the compiler (wanted, not blocking)
 

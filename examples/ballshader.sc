@@ -168,6 +168,9 @@ int main()
 {
    // take the whole screen: the terminal comes back when main() ends
    enableGraphicMode();
+   // on a panel with its own frame buffers (the MaTouch), each pixel shown
+   // as 2 x 2: 400 x 240 fills the 800 x 480 screen; elsewhere nothing changes
+   setPixelSize(2);
    if (width < W || height < H)
    {
       printfln("ballshader needs a screen of %d x %d at least", W, H);

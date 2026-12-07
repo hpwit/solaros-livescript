@@ -95,6 +95,9 @@ int main()
 {
    // take the whole screen: the terminal comes back when main() ends
    enableGraphicMode();
+   // each ball is erased where it was drawn last: the next frame starts as
+   // a copy of this one (on a panel with two frame buffers)
+   keepFrame(1);
    int num = nb_balls;
    for (int i = 0; i < num; i++)
       Balls[i].start();

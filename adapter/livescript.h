@@ -13,6 +13,7 @@
 #include "solar_os_native_thread_abi.h"
 #include "solar_os_native_time_abi.h"
 #include "solar_os_native_code_abi.h"
+#include "solar_os_native_framebuffer_abi.h"
 
 struct LiveScriptHost
 {
@@ -25,6 +26,7 @@ struct LiveScriptHost
     const solar_os_native_display_lease_api_v1_t *lease; // optional: borrowing the screen
     const solar_os_native_gfx_api_v1_t *gfx;            // optional: drawing on it
     const solar_os_native_code_api_v1_t *code;          // optional (proposed): running compiled code
+    const solar_os_native_framebuffer_api_v1_t *fb;     // optional (proposed): the panel's frame buffer
 };
 
 extern LiveScriptHost ls;
@@ -57,3 +59,7 @@ void livescriptSetRunning(executable *ex);
 void livescriptStopIfRequested();
 // Ends the running script now (after a message saying why).
 void livescriptAbort();
+
+// False when the code service's publish() refused code the compiler or the
+// loader wrote since the last reset (true): that code must not be run.
+bool livescriptCodePublished(bool reset);

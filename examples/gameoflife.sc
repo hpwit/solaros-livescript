@@ -150,10 +150,15 @@ int main()
    }
    printfln("Game of Life: %d x %d cells", cols, rows);
    makePalette();
-   // the 1-pixel gaps between cells keep this colour
-   for (int i = 0; i < stride * height; i++)
+   // the 1-pixel gaps between cells keep this colour: in both frame buffers
+   // when the screen has two (updateDisplay() swaps them)
+   for (int b = 0; b < 2; b++)
    {
-      display[i] = palette[0];
+      for (int i = 0; i < stride * height; i++)
+      {
+         display[i] = palette[0];
+      }
+      updateDisplay();
    }
    seed();
    int generation = 0;

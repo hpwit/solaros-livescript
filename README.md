@@ -75,6 +75,8 @@ The compiler's own built-ins (`printf`, `printfln`, `alloc`, `free`,
 | `uint16_t hsv2(int h, int s, int v)` | a pixel's colour from hue, saturation, value (FastLED's rainbow) |
 | `void updateDisplay()` | show the frame |
 | `void clear()` | the frame to black |
+| `void keepFrame(int on)` | with the panel's frame buffer: 1, the next frame starts as a copy of the screen (for a script that only redraws what moved); 0, the default, a plain swap |
+| `void setPixelSize(int n)` (or `setPixelsize`) | with the panel's frame buffer: each pixel shown as n x n (1..5), `width` and `height` divided by n, `stride` unchanged |
 | `void drawText(int x, int y, char *text)`, `void drawNumber(int x, int y, int n)` | text over the frame at the next `updateDisplay()` (y: the baseline) |
 | `void textColor(int r, int g, int b)` | their colour |
 | `uint32_t monochrome` | 1 on a black-and-white display |
@@ -85,13 +87,22 @@ every display it supports: 256 colours on a colour panel, black and white with
 gray patterns on e-paper and reflective LCDs. E-paper shows a frame in about a
 second.
 
+On a panel with its own frame buffers, and a firmware with the proposed
+`framebuffer` service (see [docs/host-hooks.md](docs/host-hooks.md)),
+`display` is the panel's back buffer itself and `updateDisplay()` swaps the
+two at the next vertical blank, as the MaTouch sketches do: no conversion,
+65536 colours. On the MaTouch 7" (800x480): `ballshader.sc` 20 ms a frame
+for the shader, a frame shown every 25 ms (the panel's own rate); the Game of
+Life 51 ms a generation. Copying the screen into the next buffer
+(`keepFrame(1)`) costs 50 to 77 ms a frame there.
+
 The examples, from a display shell:
 
 | | |
 |---|---|
 | [gameoflife.sc](examples/gameoflife.sc) | Conway's Game of Life on the whole screen, cells coloured by age (black on white on a black-and-white display), the generation drawn in a corner |
 | [bouncingballs.sc](examples/bouncingballs.sc) | 20 balls bouncing off the edges, colours from `hsv2()` |
-| [ballshader.sc](examples/ballshader.sc) | a chrome ball over a checkerboard, ray traced by a shader: the compiler's vector code for the S3's PIE instructions, 8 pixels at a time (400x240 in the middle of the screen) |
+| [ballshader.sc](examples/ballshader.sc) | a chrome ball over a checkerboard, ray traced by a shader: the compiler's vector code for the S3's PIE instructions, 8 pixels at a time (400x240, each pixel 2x2 with the panel's frame buffer, else in the middle of the screen) |
 | [hello.sc](examples/hello.sc), [blink.sc](examples/blink.sc) | text only, from any shell |
 
 The language is in the compiler's
@@ -99,15 +110,22 @@ The language is in the compiler's
 
 ## Status
 
-- Tested in SolarOS 4.19.2's QEMU boards, not yet on real hardware:
-  `qemu_esp32s3` (serial shell), `qemu_esp32s3_rgb` (480x320 colour) and
-  `qemu_esp32s3_mono` (300x400 black and white, the Game of Life at about 60
-  ms a generation).
+- Tested in SolarOS 4.19.2's QEMU boards, `qemu_esp32s3` (serial shell),
+  `qemu_esp32s3_rgb` (480x320 colour) and `qemu_esp32s3_mono` (300x400 black
+  and white, the Game of Life at about 60 ms a generation), and on a MaTouch
+  ESP32-S3 7" with SolarOS 4.19.2 and both proposed hooks (from a display
+  shell and the serial shell, Wi-Fi on).
+- The compiler and the script run on a worker of the thread service: 16 KB
+  of stack, else 14 or 12 KB when internal RAM is short (the compiler needs
+  about 9 KB for `ballshader.sc`). Below that `livescript run` says so instead
+  of running on the shell's own task (8 KB for a display shell).
 - `livescript check` works on SolarOS as it is. `livescript run` needs one
   host hook that SolarOS does not have yet: making code written at run time
   visible to instruction fetch (the cache maintenance the ELF loader already
   does for modules). See [docs/host-hooks.md](docs/host-hooks.md), with a
-  ten-line implementation. Everything else uses SolarOS's public API only.
+  ten-line implementation. When `publish()` refuses the code, the script is
+  not run. A second hook, optional, gives the panel's frame buffer to the
+  script. Everything else uses SolarOS's public API only.
 
 ## Layout
 

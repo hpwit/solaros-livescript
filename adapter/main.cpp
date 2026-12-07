@@ -11,8 +11,10 @@
 // shell that started it, display or serial, and what it prints stays in that
 // shell's terminal. A script that calls enableGraphicMode() borrows the screen
 // (display.lease) until it ends; the terminal comes back then. The compiler
-// and the script run on a worker of the thread service, for their stack.
+// and the script run on a worker of the thread service, for their stack
+// (never on the shell's own task when there is one: a display shell has 8 KB).
 #include "livescript.h"
+#include "font5x7.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,8 +25,12 @@
 #include "compile_progress.h"
 #include "script_executable.h"
 
-#define LIVESCRIPT_VERSION "0.4.0"
-#define WORKER_STACK 16384 // the thread service's largest
+#define LIVESCRIPT_VERSION "0.5.0"
+// The worker's stack, from the thread service (internal RAM, one block):
+// 16 KB, its largest, or less when internal RAM is short (Wi-Fi on a board
+// with a large panel). The compiler needs about 9 KB for ballshader.sc;
+// below 12 KB the command refuses rather than risk an overflow.
+static const uint32_t workerStacks[] = {16384, 14336, 12288};
 
 // ---- the screen ----
 //
@@ -32,6 +38,13 @@
 // gives the script a frame of width x height RGB565 pixels, `display`;
 // updateDisplay() shows it (gfx.blit_raster, gfx.present). Released when the
 // script ends.
+//
+// With the proposed framebuffer service (a panel with its own frame buffers,
+// the MaTouch), `display` is the panel's back buffer itself and
+// updateDisplay() swaps the two at the next vertical blank (keepFrame(1): the
+// new back buffer starts as a copy of the screen): no conversion, all 65536
+// colours, and setPixelSize() as on solarOSmatouch.
+// The lease is still taken, for its BLOCK_TERMINAL policy.
 
 static solar_os_native_handle_t lease = 0;
 static solar_os_gfx_t *surface = NULL;
@@ -46,6 +59,13 @@ static uint32_t width = 0, height = 0, stride = 0;
 // on a black-and-white display.
 static uint32_t monochrome = 0;
 static uint8_t *rgb888 = NULL;
+static bool direct = false; // drawing into the panel's frame buffer (ls.fb)
+// With the panel's frame buffer, updateDisplay() swaps the two buffers, as
+// the MaTouch sketches and solarOSmatouch did: the next back buffer holds the
+// frame before last. keepFrame(1): it starts as a copy of the screen instead,
+// for a script that only redraws what changed (a 768 KB copy, 50 to 77 ms a
+// frame on the MaTouch; a plain swap takes none).
+static bool keepFrame = false;
 
 static void releaseScreen();
 
@@ -56,6 +76,7 @@ static void scriptEnableGraphicMode()
     const char *why = NULL;
     char busy[32] = "";
     uint16_t w = 0, h = 0;
+    uint32_t fbWidth = 0, fbHeight = 0, fbStride = 0;
     if (ls.lease == NULL || ls.gfx == NULL)
         why = "this firmware has no screen for commands (display.lease, gfx)";
     else if (ls.lease->open("display0", "livescript", true, &lease, busy, sizeof(busy)) != 0)
@@ -74,6 +95,8 @@ static void scriptEnableGraphicMode()
     }
     else if (!ls.gfx->dimensions(surface, &w, &h) || w == 0 || h == 0)
         why = "the screen's size is unknown";
+    else if (ls.fb != NULL && ls.fb->acquire(&fbWidth, &fbHeight, &fbStride) == 0)
+        direct = true;
     else if ((frame = (uint16_t *)calloc((size_t)w * h, sizeof(uint16_t))) == NULL ||
              (rgb888 = (uint8_t *)malloc((size_t)w * h * 3)) == NULL)
         why = "no memory for the frame";
@@ -82,6 +105,15 @@ static void scriptEnableGraphicMode()
         livescriptPrint("livescript: enableGraphicMode(): %s%s%s\n", why, busy[0] ? ", by " : "", busy);
         releaseScreen();
         livescriptAbort();
+    }
+    if (direct)
+    {
+        width = fbWidth;
+        height = fbHeight;
+        stride = fbStride;
+        display = ls.fb->back();
+        monochrome = 0;
+        return;
     }
     width = w;
     height = h;
@@ -105,6 +137,7 @@ struct QueuedText
 static QueuedText texts[24];
 static int textCount = 0;
 static solar_os_gfx_color_t textColor = 0;
+static uint16_t textColor565 = 0xFFFF; // the same, for the frame buffer
 static bool textColorSet = false;
 
 static void queueText(int x, int y, const char *text)
@@ -119,7 +152,7 @@ static void queueText(int x, int y, const char *text)
         textColor = monochrome ? ls.gfx->gray(0) : ls.gfx->rgb(255, 255, 255);
         textColorSet = true;
     }
-    q->color = textColor;
+    q->color = direct ? textColor565 : textColor;
     strncpy(q->text, text != NULL ? text : "", sizeof(q->text) - 1);
     q->text[sizeof(q->text) - 1] = 0;
 }
@@ -138,13 +171,47 @@ static void scriptTextColor(int r, int g, int b)
     if (ls.gfx == NULL)
         return;
     textColor = monochrome ? ls.gfx->gray((uint8_t)((r * 77 + g * 150 + b * 29) >> 8)) : ls.gfx->rgb(r, g, b);
+    textColor565 = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b & 0xF8) >> 3));
     textColorSet = true;
+}
+
+// Text straight into the frame buffer: the 5x7 font at twice its size, 12
+// pixels a character, the baseline at y as with gfx.text.
+static void drawTextDirect(uint16_t *buffer, const QueuedText *t)
+{
+    const int scale = 2;
+    int x = t->x;
+    const int top = t->y - 7 * scale;
+    for (const char *c = t->text; *c != 0; c++, x += 6 * scale)
+        for (int col = 0; col < 5; col++)
+        {
+            const uint8_t bits = font5x7[(uint8_t)*c * 5 + col];
+            for (int row = 0; row < 7; row++)
+            {
+                if ((bits & (1 << row)) == 0)
+                    continue;
+                for (int dy = 0; dy < scale; dy++)
+                    for (int dx = 0; dx < scale; dx++)
+                    {
+                        const int px = x + col * scale + dx, py = top + row * scale + dy;
+                        if (px >= 0 && py >= 0 && px < (int)width && py < (int)height)
+                            buffer[(size_t)py * stride + px] = (uint16_t)t->color;
+                    }
+            }
+        }
 }
 
 static void drawQueuedText()
 {
     if (textCount == 0)
         return;
+    if (direct)
+    {
+        for (int i = 0; i < textCount; i++)
+            drawTextDirect(display, &texts[i]);
+        textCount = 0;
+        return;
+    }
     for (int i = 0; i < textCount; i++)
     {
         ls.gfx->set_color(surface, texts[i].color);
@@ -153,9 +220,101 @@ static void drawQueuedText()
     textCount = 0;
 }
 
+// The frame buffer path: the text is drawn on the frame shown, but the
+// script's own frame must not keep it, as with gfx.text on a surface: what is
+// under each text is saved first and put back once that buffer is the one to
+// draw into again (right after the swap with keepFrame(1), whose copy carries
+// the text; two frames later otherwise, when the buffer comes back).
+
+struct UnderText
+{
+    uint16_t *buffer = NULL; // the frame buffer the text was drawn on
+    uint16_t *pixels = NULL; // what was under it
+    QueuedText where[sizeof(texts) / sizeof(texts[0])];
+    int count = 0;
+};
+static UnderText underText[2];
+
+static void saveUnderText(UnderText *u, uint16_t *buffer)
+{
+    size_t saved = 0;
+    for (int i = 0; i < textCount; i++)
+        saved += strlen(texts[i].text) * 12 * 14;
+    u->pixels = saved != 0 ? (uint16_t *)malloc(saved * sizeof(uint16_t)) : NULL;
+    if (u->pixels == NULL)
+        return;
+    u->buffer = buffer;
+    u->count = textCount;
+    uint16_t *p = u->pixels;
+    for (int i = 0; i < textCount; i++)
+    {
+        u->where[i] = texts[i];
+        const int w = (int)strlen(texts[i].text) * 12, top = texts[i].y - 14;
+        for (int y = top; y < top + 14; y++)
+            for (int x = texts[i].x; x < texts[i].x + w; x++)
+                *p++ = x >= 0 && y >= 0 && x < (int)width && y < (int)height ? buffer[(size_t)y * stride + x] : 0;
+    }
+}
+
+static void restoreUnderText(UnderText *u, uint16_t *into)
+{
+    if (u->pixels == NULL)
+        return;
+    const uint16_t *p = u->pixels;
+    for (int i = 0; i < u->count; i++)
+    {
+        const int w = (int)strlen(u->where[i].text) * 12, top = u->where[i].y - 14;
+        for (int y = top; y < top + 14; y++)
+            for (int x = u->where[i].x; x < u->where[i].x + w; x++, p++)
+                if (x >= 0 && y >= 0 && x < (int)width && y < (int)height)
+                    into[(size_t)y * stride + x] = *p;
+    }
+    free(u->pixels);
+    u->pixels = NULL;
+    u->buffer = NULL;
+    u->count = 0;
+}
+
+static void forgetUnderText()
+{
+    for (int i = 0; i < 2; i++)
+    {
+        free(underText[i].pixels);
+        underText[i].pixels = NULL;
+        underText[i].buffer = NULL;
+        underText[i].count = 0;
+    }
+}
+
+static void showDirect()
+{
+    uint16_t *drawn = display;
+    UnderText *slot = underText[0].pixels == NULL ? &underText[0] : &underText[1];
+    if (textCount != 0)
+        saveUnderText(slot, drawn);
+    drawQueuedText();
+    ls.fb->show(keepFrame ? 1 : 0);
+    display = ls.fb->back();
+    if (keepFrame)
+    {
+        // the copy of the screen has the text: what was under it, back
+        restoreUnderText(slot, display);
+        return;
+    }
+    // the buffer coming back may hold the text drawn on it two frames ago
+    for (int i = 0; i < 2; i++)
+        if (underText[i].buffer == display)
+            restoreUnderText(&underText[i], display);
+}
+
 static void scriptUpdateDisplay()
 {
     livescriptStopIfRequested();
+    if (direct)
+    {
+        showDirect();
+        return;
+    }
     if (surface == NULL)
         return;
     // RGB565 to RGB888, for blit_raster
@@ -181,9 +340,28 @@ static void scriptUpdateDisplay()
     ls.gfx->present(surface);
 }
 
+static void scriptKeepFrame(int on) { keepFrame = on != 0; }
+
+// setPixelSize(n): each pixel shown as n x n pixels of the panel (1..5), the
+// picture smaller by as much: width and height change, stride does not.
+// Only with the panel's frame buffer; elsewhere nothing changes.
+static void scriptSetPixelSize(int size)
+{
+    uint32_t w = 0, h = 0;
+    if (!direct || size < 1 || ls.fb->set_pixel_size((uint32_t)size, &w, &h) != 0)
+        return;
+    width = w;
+    height = h;
+    display = ls.fb->back();
+    forgetUnderText(); // both buffers were cleared
+}
+
 static void scriptClear()
 {
-    if (frame != NULL)
+    if (direct && display != NULL)
+        for (uint32_t y = 0; y < height; y++)
+            memset(display + (size_t)y * stride, 0, (size_t)width * 2);
+    else if (frame != NULL)
         memset(frame, 0, (size_t)width * height * 2);
 }
 
@@ -247,6 +425,11 @@ static uint16_t scriptHsv2(int hue, int sat, int val)
 
 static void releaseScreen()
 {
+    if (direct)
+        ls.fb->release(); // before the lease: the terminal is redrawn after it
+    direct = false;
+    keepFrame = false;
+    forgetUnderText();
     if (surface != NULL)
         (void)ls.lease->gfx_release(lease);
     if (lease != 0)
@@ -308,6 +491,9 @@ static void bindAll()
     bindFunction((char *)"void", (char *)"enableGraphicMode", NULL, (void *)scriptEnableGraphicMode);
     bindFunction((char *)"void", (char *)"updateDisplay", NULL, (void *)scriptUpdateDisplay);
     bindFunction((char *)"void", (char *)"clear", NULL, (void *)scriptClear);
+    bindFunction((char *)"void", (char *)"keepFrame", (char *)"int", (void *)scriptKeepFrame);
+    bindFunction((char *)"void", (char *)"setPixelSize", (char *)"int", (void *)scriptSetPixelSize);
+    bindFunction((char *)"void", (char *)"setPixelsize", (char *)"int", (void *)scriptSetPixelSize);
     bindFunction((char *)"uint16_t", (char *)"color565", (char *)"int,int,int", (void *)scriptColor565);
     bindFunction((char *)"uint16_t", (char *)"hsv2", (char *)"int,int,int", (void *)scriptHsv2);
     bindFunction((char *)"void", (char *)"drawText", (char *)"int,int,char*", (void *)scriptDrawText);
@@ -450,10 +636,20 @@ static int run(const char *name)
     // service makes it visible to instruction fetch)
     setScriptCodeMemory(SCRIPT_CODE_PSRAM);
     uint64_t t0 = ls.time->now_us();
+    (void)livescriptCodePublished(true);
     ScriptExecutable exec = binary ? createExecutableFromBuffer((const uint8_t *)data, size) : parseScript(data);
     free(data);
     if (!exec.isExeExists())
         return 1; // the compiler or the loader has said why
+    if (!livescriptCodePublished(true))
+    {
+        // the firmware could not make the code visible to instruction fetch:
+        // running it would execute stale or unmapped memory
+        livescriptPrint("livescript: %s: the firmware cannot run this code (code.publish() failed); "
+                        "not started\n", name);
+        exec.free();
+        return 1;
+    }
     livescriptPrint("%s: %u bytes of code, %s in %u ms\n", name, (unsigned)exec.exe.binary_size,
                     binary ? "loaded" : "compiled", msSince(t0));
     livescriptSetRunning(&exec.exe);
@@ -536,22 +732,38 @@ extern "C" __attribute__((visibility("default"))) int main(int argc, char **argv
         return 1;
     }
     void *worker = NULL;
-    livescriptCapture(true);
-    if (ls.thread != NULL && ls.thread->worker_start(&worker, workOnWorker, &job, WORKER_STACK, 1) == 0)
+    bool started = false;
+    if (ls.thread != NULL)
     {
-        // the worker's text reaches the shell from this task
-        while (!job.done)
-            if (!livescriptDrain())
-                ls.time->sleep_ms(10);
-        ls.thread->worker_join(worker);
+        livescriptCapture(true);
+        // core 1, away from Wi-Fi and the USB host; but a panel with its own
+        // frame buffers (the framebuffer service) copies its scan-out lines
+        // in an interrupt there: core 0 then
+        const uint32_t core = ls.fb != NULL ? 0 : 1;
+        for (size_t i = 0; i < sizeof(workerStacks) / sizeof(workerStacks[0]) && !started; i++)
+            started = ls.thread->worker_start(&worker, workOnWorker, &job, workerStacks[i], core) == 0;
+        if (started)
+        {
+            // the worker's text reaches the shell from this task
+            while (!job.done)
+                if (!livescriptDrain())
+                    ls.time->sleep_ms(10);
+            ls.thread->worker_join(worker);
+        }
         livescriptCapture(false);
         livescriptDrain();
+        if (!started)
+        {
+            // a shell's own task may have far less stack than the compiler
+            // needs (8 KB for the display shell): not run there
+            livescriptPrint("livescript: not enough internal memory for the compiler's stack "
+                            "(%u KB in one block); free some (wifi off, fewer apps) and retry\n",
+                            (unsigned)(workerStacks[sizeof(workerStacks) / sizeof(workerStacks[0]) - 1] / 1024));
+            job.status = 1;
+        }
     }
     else
-    {
-        livescriptCapture(false);
-        work(&job); // on the shell's own task
-    }
+        work(&job); // no thread service: on the shell's own task
     livescriptRelease();
     return job.status;
 }
