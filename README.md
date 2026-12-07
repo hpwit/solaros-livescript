@@ -38,6 +38,10 @@ installing, `load PATH/livescript.app.elf run blink.sc` works too.
 | `livescript run FILE.bin` | loads a saved script and calls its `main()`, without compiling |
 | `livescript FILE.sc`, `livescript FILE.bin` | `run` |
 
+While a script compiles (`run`, `check`, `compile`), one line of the terminal
+shows how far it has got, rewritten in place: `compiling tetris.sc...  48%
+optimizing`, then `100% done`, as solarOSmatouch's asm does.
+
 A saved `.bin` is the compiler's own format (`parseScriptToBinary()`): the
 script's machine code, its data, and the names it uses from SolarOS, which
 are bound again when it is loaded. Loading takes milliseconds where compiling
@@ -80,6 +84,13 @@ The compiler's own built-ins (`printf`, `printfln`, `alloc`, `free`,
 | `void drawText(int x, int y, char *text)`, `void drawNumber(int x, int y, int n)` | text over the frame at the next `updateDisplay()` (y: the baseline) |
 | `void textColor(int r, int g, int b)` | their colour |
 | `uint32_t monochrome` | 1 on a black-and-white display |
+| `int readKey()` | the next key pressed (repeats included), 0 if none: its character, or 128..131 for Up, Down, Left, Right, 27 Escape, 10 Enter |
+| `int keyHeld(int c)` | 1 while the key giving `c` is down |
+| `int pause()` | waits for a character key and returns it |
+
+The first of them takes the keyboard the command was typed on (the input
+service's `keyboard_open`, without the desktop's shortcuts, so that the arrows
+reach the script) until the script ends; Ctrl+C still stops it.
 
 The frame goes to the screen through the lease's drawing surface
 (`gfx.blit_raster`, `gfx.text`, `gfx.present`), which SolarOS converts for
@@ -103,6 +114,7 @@ The examples, from a display shell:
 | [gameoflife.sc](examples/gameoflife.sc) | Conway's Game of Life on the whole screen, cells coloured by age (black on white on a black-and-white display), the generation drawn in a corner |
 | [bouncingballs.sc](examples/bouncingballs.sc) | 20 balls bouncing off the edges, colours from `hsv2()` |
 | [ballshader.sc](examples/ballshader.sc) | a chrome ball over a checkerboard, ray traced by a shader: the compiler's vector code for the S3's PIE instructions, 8 pixels at a time (400x240, each pixel 2x2 with the panel's frame buffer, else in the middle of the screen) |
+| [tetris.sc](examples/tetris.sc) | Tetris, from solarOSmatouch's examples: Q/D or the arrows to move, Z or Up to turn, S or Down, Space to drop (400x240, 2x2 pixels on the MaTouch) |
 | [hello.sc](examples/hello.sc), [blink.sc](examples/blink.sc) | text only, from any shell |
 
 The language is in the compiler's

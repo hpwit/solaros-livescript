@@ -25,7 +25,7 @@
 #include "compile_progress.h"
 #include "script_executable.h"
 
-#define LIVESCRIPT_VERSION "0.5.0"
+#define LIVESCRIPT_VERSION "0.6.0"
 // The worker's stack, from the thread service (internal RAM, one block):
 // 16 KB, its largest, or less when internal RAM is short (Wi-Fi on a board
 // with a large panel). The compiler needs about 9 KB for ballshader.sc;
@@ -423,8 +423,163 @@ static uint16_t scriptHsv2(int hue, int sat, int val)
     return scriptColor565(r, g, b);
 }
 
+// ---- the keyboard ----
+//
+// readKey(), keyHeld() and pause(), as solarOSmatouch's asm has them: the
+// first call takes the keyboard (input.keyboard_open, without the desktop's
+// shortcuts, so that the arrows and Tab reach the script) until the script
+// ends. A key is its character (the layout in force) or a SolarOS key code:
+// arrows 128..131 (up, down, left, right), Escape 27, Enter 10. Ctrl+C still
+// stops the script.
+
+static solar_os_native_handle_t keyboard = 0;
+static bool keyboardTried = false;
+static uint8_t keyRing[64];
+static uint8_t keyHead = 0, keyTail = 0;
+static uint8_t heldKeys[256];   // by key: down now
+static uint8_t keyOfUsage[256]; // by HID usage: the key its press gave
+
+// The keyboard to take: input captures one source, by its name. The one the
+// command was typed on has the most key events; else the first keyboard.
+static void openKeyboard()
+{
+    if (keyboardTried)
+        return;
+    keyboardTried = true;
+    keyboard = 0;
+    if (ls.input == NULL)
+        return;
+    char best[SOLAR_OS_INPUT_SOURCE_NAME_MAX] = "";
+    uint32_t bestEvents = 0;
+    bool bestIsKeyboard = false;
+    for (size_t i = 0; i < ls.input->source_count(); i++)
+    {
+        solar_os_input_source_info_t info;
+        if (!ls.input->source_get(i, &info) || !info.ready || (info.capabilities & SOLAR_OS_INPUT_CAP_KEY_EVENTS) == 0)
+            continue;
+        solar_os_input_source_diagnostics_t diagnostics;
+        const uint32_t events = ls.input->source_get_diagnostics(info.source, &diagnostics) ? diagnostics.key_events : 0;
+        const bool isKeyboard = info.source_class == SOLAR_OS_INPUT_SOURCE_KEYBOARD;
+        if (best[0] == 0 || events > bestEvents || (events == bestEvents && isKeyboard && !bestIsKeyboard))
+        {
+            strncpy(best, info.name, sizeof(best) - 1);
+            best[sizeof(best) - 1] = 0;
+            bestEvents = events;
+            bestIsKeyboard = isKeyboard;
+        }
+    }
+    if (best[0] == 0 || ls.input->keyboard_open(best, false, &keyboard) != 0)
+        keyboard = 0;
+}
+
+static void closeKeyboard()
+{
+    if (keyboard != 0)
+        (void)ls.input->keyboard_close(keyboard);
+    keyboard = 0;
+    keyboardTried = false;
+    keyHead = keyTail = 0;
+    memset(heldKeys, 0, sizeof(heldKeys));
+    memset(keyOfUsage, 0, sizeof(keyOfUsage));
+}
+
+// The character or key code an event gives (0: none).
+static uint8_t keyOf(solar_os_input_key_event_t *event)
+{
+    uint8_t key = event->key;
+    if (key == SOLAR_OS_KEY_LAYOUT_TEXT || key == SOLAR_OS_KEY_LAYOUT_TEXT_CAPS)
+    {
+        solar_os_input_text_t text = {0, 0};
+        if (ls.input->resolve_layout_key(event, &text) != 0 || text.codepoint == 0 || text.codepoint > 255)
+            return 0;
+        key = (uint8_t)text.codepoint;
+    }
+    return key;
+}
+
+// Everything the keyboard sent since the last call: into the ring (presses
+// and repeats) and the held keys.
+static void pumpKeys()
+{
+    openKeyboard();
+    if (keyboard == 0)
+        return;
+    solar_os_input_key_event_t event;
+    bool reset = false;
+    while (ls.input->keyboard_read(keyboard, &event, &reset) == 0)
+    {
+        if (reset)
+        {
+            memset(heldKeys, 0, sizeof(heldKeys));
+            continue;
+        }
+        const uint8_t usage = (uint8_t)(event.usage & 0xFF);
+        if (event.action == SOLAR_OS_INPUT_KEY_RELEASE)
+        {
+            const uint8_t key = event.usage != 0 ? keyOfUsage[usage] : keyOf(&event);
+            heldKeys[key] = 0;
+            continue;
+        }
+        const uint8_t key = keyOf(&event);
+        if (key == 0)
+            continue;
+        if ((event.modifiers & SOLAR_OS_INPUT_MOD_CTRL) != 0 && (key == 3 || key == 'c' || key == 'C'))
+        {
+            livescriptPrint("\nlivescript: stopped\n");
+            livescriptAbort();
+        }
+        if (event.action == SOLAR_OS_INPUT_KEY_PRESS)
+        {
+            heldKeys[key] = 1;
+            if (event.usage != 0)
+                keyOfUsage[usage] = key;
+        }
+        const uint8_t next = (uint8_t)((keyHead + 1) % sizeof(keyRing));
+        if (next != keyTail)
+        {
+            keyRing[keyHead] = key;
+            keyHead = next;
+        }
+    }
+}
+
+// readKey(): the next key pressed (repeats included), 0 when none is waiting.
+static int scriptReadKey()
+{
+    livescriptStopIfRequested();
+    pumpKeys();
+    if (keyTail == keyHead)
+        return 0;
+    const uint8_t key = keyRing[keyTail];
+    keyTail = (uint8_t)((keyTail + 1) % sizeof(keyRing));
+    return key;
+}
+
+// keyHeld(c): 1 while the key giving c is down.
+static int scriptKeyHeld(int c)
+{
+    pumpKeys();
+    return c >= 0 && c < 256 ? heldKeys[c] : 0;
+}
+
+// pause(): forgets the keys waiting, then waits for a character key and
+// returns it.
+static int scriptPause()
+{
+    pumpKeys();
+    keyTail = keyHead;
+    for (;;)
+    {
+        const int c = scriptReadKey();
+        if (c != 0 && c < 128)
+            return c;
+        ls.time->sleep_ms(10);
+    }
+}
+
 static void releaseScreen()
 {
+    closeKeyboard();
     if (direct)
         ls.fb->release(); // before the lease: the terminal is redrawn after it
     direct = false;
@@ -491,6 +646,9 @@ static void bindAll()
     bindFunction((char *)"void", (char *)"enableGraphicMode", NULL, (void *)scriptEnableGraphicMode);
     bindFunction((char *)"void", (char *)"updateDisplay", NULL, (void *)scriptUpdateDisplay);
     bindFunction((char *)"void", (char *)"clear", NULL, (void *)scriptClear);
+    bindFunction((char *)"int", (char *)"readKey", NULL, (void *)scriptReadKey);
+    bindFunction((char *)"int", (char *)"keyHeld", (char *)"int", (void *)scriptKeyHeld);
+    bindFunction((char *)"int", (char *)"pause", NULL, (void *)scriptPause);
     bindFunction((char *)"void", (char *)"keepFrame", (char *)"int", (void *)scriptKeepFrame);
     bindFunction((char *)"void", (char *)"setPixelSize", (char *)"int", (void *)scriptSetPixelSize);
     bindFunction((char *)"void", (char *)"setPixelsize", (char *)"int", (void *)scriptSetPixelSize);
@@ -560,6 +718,34 @@ static unsigned msSince(uint64_t t0) { return (unsigned)((ls.time->now_us() - t0
 // ---- the commands ----
 
 // livescript check FILE.sc
+// ---- the compile's progress ----
+//
+// As solarOSmatouch's asm: one terminal line rewritten in place while the
+// compiler works, "compiling tetris.sc...  48% optimizing" (the compiler's
+// setCompileProgress()); what follows starts below it.
+
+static const char *progressName = "";
+
+static void showProgress(int percent, const char *stage, void *)
+{
+    char line[96];
+    snprintf(line, sizeof(line), "\rcompiling %s... %3d%% %-10s", progressName, percent, stage);
+    livescriptProgressLine(line);
+}
+
+static void progressBegin(const char *name)
+{
+    progressName = name;
+    showProgress(0, "reading", NULL);
+    setCompileProgress(showProgress, NULL);
+}
+
+static void progressEnd()
+{
+    setCompileProgress(NULL, NULL);
+    livescriptProgressEnd();
+}
+
 static int check(const char *name)
 {
     uint32_t size;
@@ -567,7 +753,9 @@ static int check(const char *name)
     if (text == NULL)
         return 1;
     uint64_t t0 = ls.time->now_us();
+    progressBegin(name);
     bool ok = checkScript(text);
+    progressEnd();
     free(text);
     if (ok)
         livescriptPrint("%s: no errors (%u ms)\n", name, msSince(t0));
@@ -607,7 +795,9 @@ static int compile(const char *name, const char *out)
         return 1;
     uint64_t t0 = ls.time->now_us();
     uint32_t binSize = 0;
+    progressBegin(name);
     uint8_t *bin = parseScriptToBinary(text, &binSize);
+    progressEnd();
     free(text);
     if (bin == NULL)
         return 1; // the compiler has said why
@@ -637,7 +827,11 @@ static int run(const char *name)
     setScriptCodeMemory(SCRIPT_CODE_PSRAM);
     uint64_t t0 = ls.time->now_us();
     (void)livescriptCodePublished(true);
+    if (!binary)
+        progressBegin(name);
     ScriptExecutable exec = binary ? createExecutableFromBuffer((const uint8_t *)data, size) : parseScript(data);
+    if (!binary)
+        progressEnd();
     free(data);
     if (!exec.isExeExists())
         return 1; // the compiler or the loader has said why
