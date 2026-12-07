@@ -1,72 +1,68 @@
-# solaros-livescript
+# LiveScript on SolarOS
 
-[ESPLiveScript 2](https://github.com/hpwit/new-parser) for
-[SolarOS](https://github.com/nilseuropa/solar_os), as a native package: a
-small C compiled to Xtensa machine code on the device, and run there, from
-the display or the serial shell.
+[ESPLiveScript 2](https://github.com/hpwit/new-parser) is a C-like language
+that compiles to Xtensa machine code on the device. LiveScript is an optional
+[SolarOS](https://github.com/nilseuropa/solar_os) package for ESP32-S3 devices
+with PSRAM. Running scripts requires SolarOS 4.19.3 or later with native
+module support.
 
-```text
-livescript run blink.sc
-livescript check game.sc
-livescript compile game.sc            (saves game.bin)
-livescript compile game.sc -o life.bin
-livescript run game.bin
-```
+## Install and run
 
-Not yet in SolarOS's package catalog (`pkg install livescript` will work once
-it is). Until then, install the `livescript.app.elf` that `build.py` makes
-(or CI's artifact) by hand, where `pkg` puts apps:
+Install the runtime from the package catalog for your firmware version.
 
 ```text
-mkdir /modules
-mkdir /modules/apps
-cp livescript.app.elf /modules/apps/livescript.elf
+pkg install livescript
 ```
 
-`/modules` is on the storage volume SolarOS installs packages on (`/` on the
-internal flash; `disk status` shows it). `livescript` is then a command from
-any directory. If `load livescript.app.elf` was used since the last start,
-restart first if SolarOS says "not available in the current state". Without
-installing, `load PATH/livescript.app.elf run blink.sc` works too.
+Open `edit hello.sc`, save the following script, then run
+`livescript run hello.sc` from the shell.
+
+```c
+int main()
+{
+    printfln("Hello from LiveScript");
+    return 0;
+}
+```
+
+On firmware with LiveScript support in Playground, use the same commands as
+for other Playground scripts. Install the runtime first.
+
+```text
+playground refresh
+playground install hello-livescript
+playground run hello-livescript
+```
 
 | Command | What it does |
 |---|---|
-| `livescript run FILE.sc` | compiles the script in memory and calls its `main()` |
-| `livescript check FILE.sc` | only compiles it, and reports its errors with their line and position |
-| `livescript compile FILE.sc` | compiles it and saves the result to `FILE.bin` (next to the script) |
-| `livescript compile FILE.sc -o OUT.bin` | the same, to `OUT.bin` |
-| `livescript run FILE.bin` | loads a saved script and calls its `main()`, without compiling |
-| `livescript FILE.sc`, `livescript FILE.bin` | `run` |
+| `livescript run FILE.sc` | Compile the source in memory and call its `main()`. |
+| `livescript check FILE.sc` | Compile for diagnostics without running the script. |
+| `livescript compile FILE.sc` | Save the compiled script as `FILE.bin` next to the source. |
+| `livescript compile FILE.sc -o OUT.bin` | Save the compiled script to another path. |
+| `livescript run FILE.bin` | Load a compiled script and call its `main()`. |
+| `livescript FILE.sc` or `livescript FILE.bin` | Run the given file. |
 
-A saved `.bin` is the compiler's own format (`parseScriptToBinary()`): the
-script's machine code, its data, and the names it uses from SolarOS, which
-are bound again when it is loaded. Loading takes milliseconds where compiling
-a large game takes seconds, and needs no compiler memory. `compile` works on
-any SolarOS; running a `.bin`, like running a `.sc`, needs the `code` hook
-below. A `.bin` is for the livescript version that made it. Ctrl+C stops a running script at its next `delay()`, `millis()`, `micros()`,
-`printf()` or `updateDisplay()`.
+Share `.sc` sources. Compiled `.bin` files contain Xtensa machine code and
+depend on the LiveScript runtime version that produced them. Playground
+entries use `.sc` files. LiveScript scripts currently take no command-line
+arguments.
 
-It is a command, like `asm` in a shell: it runs in the shell that started it,
-display or serial, and what the script prints stays in that shell's terminal.
-A script that calls `enableGraphicMode()` borrows the screen (SolarOS's
-`display.lease`) while it runs, even from a serial shell; the terminal is
-drawn again, whole, when it ends. The compiler runs on a 16 KB worker (the
-thread service's largest): enough for ordinary scripts, not for games of
-thousands of lines (see docs/host-hooks.md).
-
-Like every ESPLiveScript host, it compiles to machine code in RAM and runs it
-there: no file per script. ESP32-S3 with PSRAM only, which SolarOS's native
-modules require anyway, and where the compiler's vector code (the S3's PIE
-instructions, shaders) works.
+Ctrl+C stops a script the next time it calls a cancellation-aware function
+such as `delay()`, `millis()`, `micros()`, `printf()` or `updateDisplay()`.
+Include one of these calls in long-running loops. Graphical scripts borrow the
+primary display while running. SolarOS redraws the terminal when they exit.
 
 ## What a script can call
 
 The compiler's own built-ins (`printf`, `printfln`, `alloc`, `free`,
-`readInt`, `writeInt`, the vector helpers), and from SolarOS:
+`readInt`, `writeInt`, the vector helpers), and the following functions and variables from SolarOS. The module currently
+exposes timing and display access. The Python and Lua APIs for input, files,
+audio, networking and hardware peripherals are unavailable to scripts.
 
 | | |
 |---|---|
-| `uint32_t millis()`, `uint32_t micros()` | time since the start |
+| `uint32_t millis()`, `uint32_t micros()` | time on the device |
 | `void delay(uint32_t ms)` | wait |
 | `uint32_t rand(uint32_t n)` | 0..n-1 |
 | `void enableGraphicMode()` | borrow the screen: a frame of `width` x `height` pixels |
@@ -76,8 +72,8 @@ The compiler's own built-ins (`printf`, `printfln`, `alloc`, `free`,
 | `uint16_t hsv2(int h, int s, int v)` | a pixel's colour from hue, saturation, value (FastLED's rainbow) |
 | `void updateDisplay()` | show the frame |
 | `void clear()` | the frame to black |
-| `void keepFrame(int on)` | with the panel's frame buffer: 1, the next frame starts as a copy of the screen (for a script that only redraws what moved); 0, the default, a plain swap |
-| `void setPixelSize(int n)` (or `setPixelsize`) | with the panel's frame buffer: each pixel shown as n x n (1..5), `width` and `height` divided by n, `stride` unchanged |
+| `void keepFrame(int on)` | with the optional framebuffer service: 1, the next frame starts as a copy of the screen (for a script that only redraws what moved); 0, the default, a plain swap |
+| `void setPixelSize(int n)` (or `setPixelsize`) | with the optional framebuffer service: each pixel shown as n x n (1..5), `width` and `height` divided by n, `stride` unchanged |
 | `void drawText(int x, int y, char *text)`, `void drawNumber(int x, int y, int n)` | text over the frame at the next `updateDisplay()` (y: the baseline) |
 | `void textColor(int r, int g, int b)` | their colour |
 | `uint32_t monochrome` | 1 on a black-and-white display |
@@ -115,27 +111,9 @@ and adapt to its dimensions.
 | [mandelbrot_direct.sc](examples/mandelbrot_direct.sc) | a 500-frame Mandelbrot zoom using the RGB565 frame presenter. Reports shader time, buffer exchange time and the presenter frame counts |
 | [hello.sc](examples/hello.sc), [blink.sc](examples/blink.sc) | text only, from any shell |
 
-The language is in the compiler's
-[README](https://github.com/hpwit/new-parser#readme).
-
-## Status
-
-- Tested in SolarOS 4.19.2's QEMU boards, `qemu_esp32s3` (serial shell),
-  `qemu_esp32s3_rgb` (480x320 colour) and `qemu_esp32s3_mono` (300x400 black
-  and white, the Game of Life at about 60 ms a generation), and on a MaTouch
-  ESP32-S3 7" with SolarOS 4.19.2 and both proposed hooks (from a display
-  shell and the serial shell, Wi-Fi on).
-- The compiler and the script run on a worker of the thread service: 16 KB
-  of stack, else 14 or 12 KB when internal RAM is short (the compiler needs
-  about 9 KB for `ballshader.sc`). Below that `livescript run` says so instead
-  of running on the shell's own task (8 KB for a display shell).
-- `livescript check` works on SolarOS as it is. `livescript run` needs one
-  host hook that SolarOS does not have yet: making code written at run time
-  visible to instruction fetch (the cache maintenance the ELF loader already
-  does for modules). See [docs/host-hooks.md](docs/host-hooks.md), with a
-  ten-line implementation. When `publish()` refuses the code, the script is
-  not run. A second hook, optional, gives the panel's frame buffer to the
-  script. Everything else uses SolarOS's public API only.
+See the [language reference](https://github.com/hpwit/new-parser#readme) and
+[shader guide](https://github.com/hpwit/new-parser/blob/main/docs/shaders.md)
+for ESPLiveScript 2 syntax and shader intrinsics.
 
 ## Layout
 
@@ -151,12 +129,12 @@ The language is in the compiler's
 With Espressif's `xtensa-esp32s3-elf-gcc` and a SolarOS checkout:
 
 ```sh
-git clone --recurse-submodules https://github.com/hpwit/solaros-livescript
+git clone --recurse-submodules https://github.com/nilseuropa/solaros-livescript
 cd solaros-livescript
 python3 build.py --firmware ../solar_os --cc /path/to/xtensa-esp32s3-elf-gcc
 ```
 
-or with CMake, as SolarOS builds its Lua module:
+The build also supports CMake.
 
 ```sh
 cmake -S . -B /tmp/livescript -DSOLAROS_FIRMWARE_PROJECT_DIR=../solar_os
@@ -165,7 +143,7 @@ cmake --build /tmp/livescript --target elf
 
 The build checks `build/livescript.app.elf` with SolarOS's own validator
 (`modules/espdl/verify.py`, `scripts/native_component_check.c`): it imports
-only `solar_os_native_host_v1`. CI builds it every day against SolarOS's
-`main` and the compiler's `main`.
+only `solar_os_native_host_v1`. The [host ABI notes](docs/host-hooks.md) describe the services the adapter
+uses.
 
 To follow the compiler: `git submodule update --remote compiler`.
