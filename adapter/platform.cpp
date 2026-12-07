@@ -68,7 +68,7 @@ bool livescriptConnect()
                                                     THROUGH(solar_os_native_code_api_v1_t, publish));
     ls.fb = service<solar_os_native_framebuffer_api_v1_t>(SOLAR_OS_NATIVE_FRAMEBUFFER_SERVICE,
                                                          SOLAR_OS_NATIVE_FRAMEBUFFER_ABI,
-                                                         THROUGH(solar_os_native_framebuffer_api_v1_t, set_pixel_size));
+                                                         THROUGH(solar_os_native_framebuffer_api_v1_t, set_swapped));
     const char *missing = ls.memory == NULL    ? "memory"
                           : ls.libc == NULL    ? "libc"
                           : ls.time == NULL    ? "time"

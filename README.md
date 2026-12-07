@@ -87,6 +87,8 @@ The compiler's own built-ins (`printf`, `printfln`, `alloc`, `free`,
 | `int readKey()` | the next key pressed (repeats included), 0 if none: its character, or 128..131 for Up, Down, Left, Right, 27 Escape, 10 Enter |
 | `int keyHeld(int c)` | 1 while the key giving `c` is down |
 | `int pause()` | waits for a character key and returns it |
+| `void swapColorBytes(int on)` | 1: the script's pixels have their two bytes swapped, as the MaTouch sketches and solarOSmatouch's games draw them (`color565()` and `hsv2()` too) |
+| `int loadFile(char *name, uint8_t *buffer, int max)` | up to `max` bytes of a file into `buffer` (a name without `/` is next to the script); the number read, or -1 |
 
 The first of them takes the keyboard the command was typed on (the input
 service's `keyboard_open`, without the desktop's shortcuts, so that the arrows
@@ -115,6 +117,7 @@ The examples, from a display shell:
 | [bouncingballs.sc](examples/bouncingballs.sc) | 20 balls bouncing off the edges, colours from `hsv2()` |
 | [ballshader.sc](examples/ballshader.sc) | a chrome ball over a checkerboard, ray traced by a shader: the compiler's vector code for the S3's PIE instructions, 8 pixels at a time (400x240, each pixel 2x2 with the panel's frame buffer, else in the middle of the screen) |
 | [tetris.sc](examples/tetris.sc) | Tetris, from solarOSmatouch's examples: Q/D or the arrows to move, Z or Up to turn, S or Down, Space to drop (400x240, 2x2 pixels on the MaTouch) |
+| [gt32.sc](examples/gt32.sc) | GT 32: a city to drive and walk in, traffic, people, police (the compiler's CitySandbox, made by `tools/make_gt32.py`; needs [gt32.wad](examples/gt32.wad) next to it, and a 400x240 screen). About 3900 lines: 47 KB of code, compiled in 50 s on the MaTouch |
 | [hello.sc](examples/hello.sc), [blink.sc](examples/blink.sc) | text only, from any shell |
 
 The language is in the compiler's

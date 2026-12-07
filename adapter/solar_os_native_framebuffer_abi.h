@@ -36,6 +36,10 @@ typedef struct {
      * its rows still `stride` pixels apart. Both buffers are cleared. 0, or
      * EINVAL / ENODEV (not acquired). */
     int (*set_pixel_size)(uint32_t size, uint32_t *width, uint32_t *height);
+    /* 1: pixels with their two bytes swapped, as LovyanGFX keeps them (the
+     * programs written for the MaTouch sketches draw them so); 0, the
+     * default after acquire(): native RGB565. 0, or ENODEV. */
+    int (*set_swapped)(int swapped);
 } solar_os_native_framebuffer_api_v1_t;
 
 #ifdef __cplusplus

@@ -25,7 +25,7 @@
 #include "compile_progress.h"
 #include "script_executable.h"
 
-#define LIVESCRIPT_VERSION "0.6.0"
+#define LIVESCRIPT_VERSION "0.7.0"
 // The worker's stack, from the thread service (internal RAM, one block):
 // 16 KB, its largest, or less when internal RAM is short (Wi-Fi on a board
 // with a large panel). The compiler needs about 9 KB for ballshader.sc;
@@ -60,6 +60,11 @@ static uint32_t width = 0, height = 0, stride = 0;
 static uint32_t monochrome = 0;
 static uint8_t *rgb888 = NULL;
 static bool direct = false; // drawing into the panel's frame buffer (ls.fb)
+// swapColorBytes(1): the script's pixels have their two bytes swapped, as
+// the MaTouch sketches and solarOSmatouch's games draw them (color565() and
+// hsv2() give them so too)
+static bool swappedColors = false;
+static inline uint16_t swap16(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
 // With the panel's frame buffer, updateDisplay() swaps the two buffers, as
 // the MaTouch sketches and solarOSmatouch did: the next back buffer holds the
 // frame before last. keepFrame(1): it starts as a copy of the screen instead,
@@ -152,7 +157,7 @@ static void queueText(int x, int y, const char *text)
         textColor = monochrome ? ls.gfx->gray(0) : ls.gfx->rgb(255, 255, 255);
         textColorSet = true;
     }
-    q->color = direct ? textColor565 : textColor;
+    q->color = direct ? (swappedColors ? swap16(textColor565) : textColor565) : textColor;
     strncpy(q->text, text != NULL ? text : "", sizeof(q->text) - 1);
     q->text[sizeof(q->text) - 1] = 0;
 }
@@ -322,7 +327,7 @@ static void scriptUpdateDisplay()
     uint8_t *out = rgb888;
     for (uint32_t i = 0; i < n; i++)
     {
-        uint16_t c = frame[i];
+        uint16_t c = swappedColors ? swap16(frame[i]) : frame[i];
         uint8_t r = (uint8_t)((c >> 11) & 31), g = (uint8_t)((c >> 5) & 63), b = (uint8_t)(c & 31);
         *out++ = (uint8_t)((r << 3) | (r >> 2));
         *out++ = (uint8_t)((g << 2) | (g >> 4));
@@ -356,6 +361,41 @@ static void scriptSetPixelSize(int size)
     forgetUnderText(); // both buffers were cleared
 }
 
+// loadFile(name, buffer, max): up to max bytes of a file into the script's
+// buffer; a name without '/' is next to the script. The number of bytes
+// read, or -1 (with a message) when there is no such file.
+static const char *scriptPath = "";
+
+static int scriptLoadFile(const char *name, uint8_t *buffer, int max)
+{
+    if (name == NULL || buffer == NULL || max <= 0)
+        return -1;
+    char joined[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    const char *slash = strrchr(scriptPath, '/');
+    if (strchr(name, '/') == NULL && slash != NULL)
+        snprintf(joined, sizeof(joined), "%.*s/%s", (int)(slash - scriptPath), scriptPath, name);
+    else
+        snprintf(joined, sizeof(joined), "%s", name);
+    char path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    void *ctx = ls.storage->context;
+    uint32_t size = 0;
+    if (ls.storage->resolve_path(ctx, joined, path, sizeof(path)) != 0 || ls.storage->file_size(ctx, path, &size) != 0)
+    {
+        livescriptPrint("livescript: loadFile(): %s: no such file\n", joined);
+        return -1;
+    }
+    uint32_t want = size < (uint32_t)max ? size : (uint32_t)max, done = 0;
+    while (done < want)
+    {
+        size_t part = want - done > SOLAR_OS_NATIVE_STORAGE_READ_MAX ? SOLAR_OS_NATIVE_STORAGE_READ_MAX : want - done;
+        size_t got = 0;
+        if (ls.storage->read_file(ctx, path, done, buffer + done, part, &got) != 0 || got == 0)
+            break;
+        done += (uint32_t)got;
+    }
+    return (int)done;
+}
+
 static void scriptClear()
 {
     if (direct && display != NULL)
@@ -367,7 +407,15 @@ static void scriptClear()
 
 static uint16_t scriptColor565(int r, int g, int b)
 {
-    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b & 0xF8) >> 3));
+    const uint16_t c = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b & 0xF8) >> 3));
+    return swappedColors ? swap16(c) : c;
+}
+
+static void scriptSwapColorBytes(int on)
+{
+    swappedColors = on != 0;
+    if (direct)
+        (void)ls.fb->set_swapped(swappedColors ? 1 : 0);
 }
 
 // FastLED's hsv2rgb_rainbow(h, s, v), as an RGB565 pixel: what scripts
@@ -584,6 +632,7 @@ static void releaseScreen()
         ls.fb->release(); // before the lease: the terminal is redrawn after it
     direct = false;
     keepFrame = false;
+    swappedColors = false;
     forgetUnderText();
     if (surface != NULL)
         (void)ls.lease->gfx_release(lease);
@@ -650,6 +699,8 @@ static void bindAll()
     bindFunction((char *)"int", (char *)"keyHeld", (char *)"int", (void *)scriptKeyHeld);
     bindFunction((char *)"int", (char *)"pause", NULL, (void *)scriptPause);
     bindFunction((char *)"void", (char *)"keepFrame", (char *)"int", (void *)scriptKeepFrame);
+    bindFunction((char *)"void", (char *)"swapColorBytes", (char *)"int", (void *)scriptSwapColorBytes);
+    bindFunction((char *)"int", (char *)"loadFile", (char *)"char*,uint8_t*,int", (void *)scriptLoadFile);
     bindFunction((char *)"void", (char *)"setPixelSize", (char *)"int", (void *)scriptSetPixelSize);
     bindFunction((char *)"void", (char *)"setPixelsize", (char *)"int", (void *)scriptSetPixelSize);
     bindFunction((char *)"uint16_t", (char *)"color565", (char *)"int,int,int", (void *)scriptColor565);
@@ -817,6 +868,7 @@ static int compile(const char *name, const char *out)
 // saved it, then main()
 static int run(const char *name)
 {
+    scriptPath = name;
     bool binary = endsWith(name, ".bin");
     uint32_t size;
     char *data = readFile(name, &size);
