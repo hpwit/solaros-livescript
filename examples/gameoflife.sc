@@ -1,8 +1,9 @@
 // Conway's Game of Life, on the whole screen.
 //
-//   livescript run gameoflife.sc        (from a display shell)
+//   livescript run gameoflife.sc
 //
-// Cells of 4x4 pixels; a cell's colour is its age, yellow when it is born,
+// Cells start at 4x4 pixels and grow to fit the grid in memory. A cell's colour
+// is its age, yellow when it is born,
 // through red, to blue for the ones that have stayed alive a long time. The
 // edges wrap around. Every 1000 generations a new random world is seeded.
 // The terminal gets the speed every 100 generations. Ctrl+C stops it. On a
@@ -27,7 +28,8 @@ void makePalette()
       }
       return;
    }
-   palette[0] = color565(8, 8, 16);
+   uint16_t background = color565(8, 8, 16);
+   palette[0] = ((background & 255) << 8) | (background >> 8);
    for (int a = 1; a < 256; a++)
    {
       int r = 255;
@@ -44,7 +46,8 @@ void makePalette()
             b = 255;
          }
       }
-      palette[a] = color565(r, g, b);
+      uint16_t color = color565(r, g, b);
+      palette[a] = ((color & 255) << 8) | (color >> 8);
    }
 }
 
@@ -120,6 +123,10 @@ void step()
 
 void draw()
 {
+   // Each leased buffer gets the cell gaps and margins as well.
+   for (int y = 0; y < height; y++)
+      for (int x = 0; x < width; x++)
+         display[y * stride + x] = palette[0];
    for (int y = 0; y < rows; y++)
    {
       for (int x = 0; x < cols; x++)
@@ -140,26 +147,18 @@ void draw()
 
 int main()
 {
-   enableGraphicMode();
+   enableDirectGraphicMode();
    cell = 4;
+   if (width < cell) cell = width;
+   if (height < cell) cell = height;
+   while ((width / cell) * (height / cell) > 40000)
+   {
+      cell++;
+   }
    cols = width / cell;
    rows = height / cell;
-   while (cols * rows > 40000)
-   {
-      rows--;
-   }
    printfln("Game of Life: %d x %d cells", cols, rows);
    makePalette();
-   // the 1-pixel gaps between cells keep this colour: in both frame buffers
-   // when the screen has two (updateDisplay() swaps them)
-   for (int b = 0; b < 2; b++)
-   {
-      for (int i = 0; i < stride * height; i++)
-      {
-         display[i] = palette[0];
-      }
-      updateDisplay();
-   }
    seed();
    int generation = 0;
    uint32_t t0 = millis();

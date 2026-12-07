@@ -1,43 +1,37 @@
-// Bouncing balls: livescript run bouncingballs.sc (from a display shell).
+// Bouncing balls: livescript run bouncingballs.sc.
 // 20 balls of random colours and sizes bouncing off the edges of the whole
 // screen. Ctrl+C stops it. After SolarOS's asm example of the same name.
-#define max_nb_balls 100
 #define nb_balls 20
 #define rmax 30
 #define rmin 12
 
 struct ball
 {
-   float vx, vy, xc, yc, r;
-   // where it was drawn last: livescript keeps one frame, the ball is erased
-   // there before it moves
-   float ox1, oy1;
+   float vx, vy, xc, yc;
+   int r;
    uint16_t color;
-   void drawBall(float cx, float cy, uint16_t c)
+   void drawBall()
    {
-      int startx = cx - r;
+      int centerX = xc;
+      int centerY = yc;
+      int startx = centerX - r;
+      int starty = centerY - r;
       int r2 = r * r;
-      int starty = cy - r;
-      int _xc = cx;
-      int _yc = cy;
-      for (int i = startx; i <= _xc; i++)
-         for (int j = starty; j <= _yc; j++)
+      for (int j = starty; j <= centerY; j++)
+         for (int i = startx; i <= centerX; i++)
          {
-            int distance = (i - cx) ^ 2 + (j - cy) ^ 2;
-            if (distance <= r2)
+            int dx = i - centerX;
+            int dy = j - centerY;
+            if (dx * dx + dy * dy <= r2)
             {
-               int i2 = 2 * _xc - i;
-               int j2 = 2 * _yc - j;
-               display[j * stride + i] = c;
-               display[j * stride + i2] = c;
-               display[j2 * stride + i] = c;
-               display[j2 * stride + i2] = c;
+               int i2 = centerX - dx;
+               int j2 = centerY - dy;
+               display[j * stride + i] = color;
+               display[j * stride + i2] = color;
+               display[j2 * stride + i] = color;
+               display[j2 * stride + i2] = color;
             }
          }
-   }
-   void eraseBall()
-   {
-      drawBall(ox1, oy1, 0);
    }
    void updateBall()
    {
@@ -48,9 +42,9 @@ struct ball
          xc = width - r - 1;
          vx = -vx;
       }
-      if (xc < (r + 1))
+      if (xc < r)
       {
-         xc = r + 1;
+         xc = r;
          vx = -vx;
       }
       if (yc >= height - r - 1)
@@ -58,55 +52,44 @@ struct ball
          yc = height - r - 1;
          vy = -vy;
       }
-      if (yc < r + 1)
+      if (yc < r)
       {
-         yc = r + 1;
+         yc = r;
          vy = -vy;
       }
-      ox1 = xc;
-      oy1 = yc;
-      drawBall(xc, yc, color);
+      drawBall();
    }
-   ball()
+   void start(int minRadius, int maxRadius)
    {
-      vx = (rand(300) / 255 + 0.7) * 4;
-      vy = (rand(280) / 255 + 0.5) * 4;
-      r = (rmax - rmin) * (rand(280) / 180) + rmin;
-      xc = width / 2 * (rand(280) / 255 + 0.3) + 15;
-      yc = height / 2 * (rand(280) / 255 + 0.3) + 15;
-      color = hsv2(rand(255), 255, 255);
-      ox1 = xc;
-      oy1 = yc;
-   }
-   // the balls are made before main() runs, when the screen's size is not
-   // known yet: placed again once it is
-   void start()
-   {
-      xc = width / 2 * (rand(280) / 255 + 0.3) + 15;
-      yc = height / 2 * (rand(280) / 255 + 0.3) + 15;
-      ox1 = xc;
-      oy1 = yc;
+      vx = (rand(300) / 255.0 + 0.7) * 4;
+      vy = (rand(280) / 255.0 + 0.5) * 4;
+      r = minRadius + rand(maxRadius - minRadius + 1);
+      xc = r + rand(width - 2 * r);
+      yc = r + rand(height - 2 * r);
+      uint16_t nativeColor = hsv2(rand(255), 255, 255);
+      // The frame presenter takes RGB565 in high-byte-first order.
+      color = ((nativeColor & 255) << 8) | (nativeColor >> 8);
    }
 };
 
-ball Balls[max_nb_balls];
+ball Balls[nb_balls];
 
 int main()
 {
-   // take the whole screen: the terminal comes back when main() ends
-   enableGraphicMode();
-   // each ball is erased where it was drawn last: the next frame starts as
-   // a copy of this one (on a panel with two frame buffers)
-   keepFrame(1);
-   int num = nb_balls;
-   for (int i = 0; i < num; i++)
-      Balls[i].start();
-   printfln("number of balls:%d", num);
+   enableDirectGraphicMode();
+   int shorter = width;
+   if (height < width) shorter = height;
+   int maxRadius = (shorter - 1) / 2;
+   if (maxRadius > rmax) maxRadius = rmax;
+   int minRadius = rmin;
+   if (maxRadius < minRadius) minRadius = maxRadius;
+   for (int i = 0; i < nb_balls; i++)
+      Balls[i].start(minRadius, maxRadius);
+   printfln("number of balls: %d", nb_balls);
    while (true)
    {
-      for (int i = 0; i < num; i++)
-         Balls[i].eraseBall();
-      for (int i = 0; i < num; i++)
+      clear();
+      for (int i = 0; i < nb_balls; i++)
          Balls[i].updateBall();
       updateDisplay();
    }

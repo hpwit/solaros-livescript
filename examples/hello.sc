@@ -1,4 +1,4 @@
-// livescript run hello.sc
+// Run with livescript run hello.sc from any shell.
 int fib(int n)
 {
    if (n < 2)

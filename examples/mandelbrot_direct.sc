@@ -1,4 +1,4 @@
-// Run with livescript run mandelbrot_direct.sc. The presenter uses RGB565 in LCD byte order.
+// Run with livescript run mandelbrot_direct.sc. SolarOS presents the RGB565 frame for the display.
 // Display timings here measure buffer submission. Presented frames are reported on exit.
 // SolarOS adaptation of Yves Bazin's ShaderMandelbrot example.
 // hpwit/new-parser at 4ffe4755d3e1c3fe66afaba294a065e024be79aa
@@ -263,7 +263,8 @@ int main()
 {
    enableDirectGraphicMode();
    // The shader renders eight pixels at a time.
-   int renderWidth = width & ~7;
+   int frameWidth = width;
+   int renderWidth = frameWidth & ~7;
    int renderHeight = height;
    if (renderWidth < 8 || renderHeight < 1)
    {
@@ -279,7 +280,10 @@ int main()
       uint32_t t0 = micros();
       for (int y = 0; y < renderHeight; y++)
       {
-         shadeRows(&display[y * stride], renderWidth, y, y + 1, mandel);
+         uint16_t *row = &display[y * stride];
+         shadeRows(row, renderWidth, y, y + 1, mandel);
+         for (int x = renderWidth; x < frameWidth; x++)
+            row[x] = 0;
       }
       spent = spent + (micros() - t0);
       uint32_t displayStart = micros();

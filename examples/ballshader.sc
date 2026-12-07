@@ -1,11 +1,8 @@
 // A chrome ball bouncing over a checkerboard, ray traced by a shader: the
 // compiler turns the function `scene` into the ESP32-S3's PIE vector
 // instructions, 8 pixels at a time (asmparser2's docs/shaders.md).
-// 400x240, in the middle of the screen (which must be at least that big).
-// On the MaTouch, as an Arduino sketch: 20.7 ms a frame, 73.2 ms for the same
-// picture computed one pixel at a time. asmparser2's examples/matouch/
-// ShaderBall. livescript run ballshader.sc (from a display shell); Ctrl+C
-// stops it.
+// The 400x240 scene is centered and scaled to fit smaller displays.
+// Run with livescript run ballshader.sc. Ctrl+C stops it.
 #define W 400
 #define H 240
 #define HORIZON 100          // the row of the horizon
@@ -18,6 +15,8 @@
 
 s_int rootTab[4096];         // 16384 * sqrt(i / 4096)
 s_int divTab[1024];          // 512 * 1024 / i, at most 32767
+uint16_t pixels[W];          // one shader row before scaling
+uint16_t sourceX[W];
 
 int bx;                      // the ball's centre on the screen
 int by;
@@ -90,7 +89,7 @@ shader uint16_t scene(vint16 x, int y)
    back = back * (256 - (clamp(shadow + shadow, 0, 256) * dim >> 8)) >> 8;
    if (room <= 0)
    {
-      return rgb565(back);                    // this row misses the ball: a much shorter loop
+      return rgb565swap(back);                // this row misses the ball: a much shorter loop
    }
 
    // the ball's normal (nx, ny, nz) and the ray from the eye, reflected
@@ -123,7 +122,7 @@ shader uint16_t scene(vint16 x, int y)
    ball = ball + (s >> 6);
 
    // the ball over the background, its edge one pixel wide
-   return rgb565(lerp(back, ball, clamp(inside + inside, 0, 256)));
+   return rgb565swap(lerp(back, ball, clamp(inside + inside, 0, 256)));
 }
 
 void tables()
@@ -166,29 +165,48 @@ void place(int t)
 
 int main()
 {
-   // take the whole screen: the terminal comes back when main() ends
-   enableGraphicMode();
-   // on a panel with its own frame buffers (the MaTouch), each pixel shown
-   // as 2 x 2: 400 x 240 fills the 800 x 480 screen; elsewhere nothing changes
-   setPixelSize(2);
-   if (width < W || height < H)
+   enableDirectGraphicMode();
+   int renderWidth = W;
+   int renderHeight = H;
+   if (width < renderWidth)
    {
-      printfln("ballshader needs a screen of %d x %d at least", W, H);
-      return 1;
+      renderWidth = width;
+      renderHeight = renderWidth * H / W;
    }
-   int left = (width - W) / 2;
-   int top = (height - H) / 2;
+   if (height < renderHeight)
+   {
+      renderHeight = height;
+      renderWidth = renderHeight * W / H;
+   }
+   if (renderWidth < 1) renderWidth = 1;
+   if (renderHeight < 1) renderHeight = 1;
+   int left = (width - renderWidth) / 2;
+   int top = (height - renderHeight) / 2;
+   for (int x = 0; x < renderWidth; x++)
+      sourceX[x] = x * W / renderWidth;
    tables();
+   printfln("Ball shader: %d x %d scene on %d x %d display", renderWidth, renderHeight, width, height);
    uint32_t spent = 0;
    int t = 0;
    while (true)
    {
       place(t);
+      clear();
       uint32_t t0 = millis();
-      // one row at a time, each to its place in the frame
-      for (int y = 0; y < H; y++)
+      for (int y = 0; y < renderHeight; y++)
       {
-         shadeRows(&display[(top + y) * stride + left], W, y, y + 1, scene);
+         uint16_t *row = &display[(top + y) * stride + left];
+         int sourceY = y * H / renderHeight;
+         if (renderWidth == W)
+         {
+            shadeRows(row, W, sourceY, sourceY + 1, scene);
+         }
+         else
+         {
+            shadeRows(&pixels[0], W, sourceY, sourceY + 1, scene);
+            for (int x = 0; x < renderWidth; x++)
+               row[x] = pixels[sourceX[x]];
+         }
       }
       spent = spent + (millis() - t0);
       updateDisplay();

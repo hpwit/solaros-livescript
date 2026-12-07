@@ -1,4 +1,4 @@
-// livescript run blink.sc -- runs until Ctrl+C
+// Run with livescript run blink.sc from any shell. Ctrl+C stops it.
 int main()
 {
    int n = 0;

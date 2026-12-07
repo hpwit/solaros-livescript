@@ -63,6 +63,7 @@ static uint32_t monochrome = 0;
 static uint8_t *rgb888 = NULL;
 static bool direct = false; // drawing into the panel's frame buffer (ls.fb)
 static uint8_t *leasedPixels = NULL; // writable buffer from the RGB565 presenter
+static bool wireOrder = false; // RGB565 byte order requested by enableDirectGraphicMode()
 static uint32_t leasedSubmissions = 0;
 // With the panel's frame buffer, updateDisplay() swaps the two buffers, as
 // the MaTouch sketches and solarOSmatouch did: the next back buffer holds the
@@ -73,18 +74,25 @@ static bool keepFrame = false;
 
 static void releaseScreen();
 
+static bool canPresentLeasedFrames(uint16_t width)
+{
+    const auto *api = ls.lease;
+    const auto *gfx = ls.gfx;
+    return width <= UINT16_MAX / sizeof(uint16_t) &&
+        api->struct_size >= offsetof(solar_os_native_display_lease_api_v1_t, frames_take_stats)
+                                + sizeof(api->frames_take_stats) &&
+        api->frames_open && api->frames_acquire && api->frames_exchange &&
+        api->frames_release && api->frames_take_stats &&
+        gfx->struct_size >= offsetof(solar_os_native_gfx_api_v1_t, supports_frame_format)
+                                + sizeof(gfx->supports_frame_format) &&
+        gfx->supports_frame_format &&
+        (gfx->supports_frame_format(surface, SOLAR_OS_DISPLAY_FORMAT_RGB565) ||
+         gfx->supports_frame_format(surface, SOLAR_OS_DISPLAY_FORMAT_MONO1));
+}
+
 static int openLeasedFrames(uint16_t w, uint16_t h)
 {
     const auto *api = ls.lease;
-    if (api->struct_size < offsetof(solar_os_native_display_lease_api_v1_t, frames_take_stats)
-                               + sizeof(api->frames_take_stats) ||
-        !api->frames_open || !api->frames_acquire || !api->frames_exchange ||
-        !api->frames_release || !api->frames_take_stats ||
-        !ls.gfx->supports_frame_format ||
-        !ls.gfx->supports_frame_format(surface, SOLAR_OS_DISPLAY_FORMAT_RGB565) ||
-        w > UINT16_MAX / sizeof(uint16_t))
-        return SOLAR_OS_NATIVE_ERROR_NOT_SUPPORTED;
-
     int result = api->gfx_release(lease);
     if (result != 0)
         return result;
@@ -95,6 +103,7 @@ static int openLeasedFrames(uint16_t w, uint16_t h)
     options.width = w;
     options.height = h;
     options.stride = w * sizeof(uint16_t);
+    options.allow_mono_fallback = true;
     result = api->frames_open(lease, &options);
     if (result != 0)
         return result;
@@ -133,16 +142,21 @@ static void enableGraphics(bool leasedFrames)
     }
     else if (!ls.gfx->dimensions(surface, &w, &h) || w == 0 || h == 0)
         why = "the screen's size is unknown";
-    else if (leasedFrames)
+    else
     {
-        if (openLeasedFrames(w, h) != 0)
-            why = "could not open the RGB565 frame presenter";
+        const solar_os_display_format_t format = ls.gfx->format(surface);
+        monochrome = format == SOLAR_OS_DISPLAY_FORMAT_MONO1 || format == SOLAR_OS_DISPLAY_FORMAT_INDEX2;
+        if (leasedFrames && canPresentLeasedFrames(w))
+        {
+            if (openLeasedFrames(w, h) != 0)
+                why = "could not open the RGB565 frame presenter";
+        }
+        else if (!leasedFrames && ls.fb != NULL && ls.fb->acquire(&fbWidth, &fbHeight, &fbStride) == 0)
+            direct = true;
+        else if ((frame = (uint16_t *)calloc((size_t)w * h, sizeof(uint16_t))) == NULL ||
+                 (rgb888 = (uint8_t *)malloc((size_t)w * h * 3)) == NULL)
+            why = "no memory for the frame";
     }
-    else if (ls.fb != NULL && ls.fb->acquire(&fbWidth, &fbHeight, &fbStride) == 0)
-        direct = true;
-    else if ((frame = (uint16_t *)calloc((size_t)w * h, sizeof(uint16_t))) == NULL ||
-             (rgb888 = (uint8_t *)malloc((size_t)w * h * 3)) == NULL)
-        why = "no memory for the frame";
     if (why != NULL)
     {
         livescriptPrint("livescript: %s(): %s%s%s\n",
@@ -152,13 +166,7 @@ static void enableGraphics(bool leasedFrames)
         livescriptAbort();
         return;
     }
-    if (leasedFrames)
-    {
-        width = stride = w;
-        height = h;
-        display = reinterpret_cast<uint16_t *>(leasedPixels);
-        return;
-    }
+    wireOrder = leasedFrames;
     if (direct)
     {
         width = fbWidth;
@@ -171,9 +179,7 @@ static void enableGraphics(bool leasedFrames)
     width = w;
     height = h;
     stride = w;
-    display = frame;
-    solar_os_display_format_t f = ls.gfx->format(surface);
-    monochrome = f == SOLAR_OS_DISPLAY_FORMAT_MONO1 || f == SOLAR_OS_DISPLAY_FORMAT_INDEX2;
+    display = leasedPixels != NULL ? reinterpret_cast<uint16_t *>(leasedPixels) : frame;
 }
 
 static void scriptEnableGraphicMode() { enableGraphics(false); }
@@ -198,7 +204,7 @@ static bool textColorSet = false;
 
 static void queueText(int x, int y, const char *text)
 {
-    if (surface == NULL || textCount == (int)(sizeof(texts) / sizeof(texts[0])))
+    if ((surface == NULL && leasedPixels == NULL) || textCount == (int)(sizeof(texts) / sizeof(texts[0])))
         return;
     QueuedText *q = &texts[textCount++];
     q->x = x;
@@ -206,9 +212,10 @@ static void queueText(int x, int y, const char *text)
     if (!textColorSet)
     {
         textColor = monochrome ? ls.gfx->gray(0) : ls.gfx->rgb(255, 255, 255);
+        textColor565 = monochrome ? 0 : 0xFFFF;
         textColorSet = true;
     }
-    q->color = direct ? textColor565 : textColor;
+    q->color = leasedPixels != NULL ? __builtin_bswap16(textColor565) : direct ? textColor565 : textColor;
     strncpy(q->text, text != NULL ? text : "", sizeof(q->text) - 1);
     q->text[sizeof(q->text) - 1] = 0;
 }
@@ -233,9 +240,8 @@ static void scriptTextColor(int r, int g, int b)
 
 // Text straight into the frame buffer: the 5x7 font at twice its size, 12
 // pixels a character, the baseline at y as with gfx.text.
-static void drawTextDirect(uint16_t *buffer, const QueuedText *t)
+static void drawTextDirect(uint16_t *buffer, const QueuedText *t, int scale)
 {
-    const int scale = 2;
     int x = t->x;
     const int top = t->y - 7 * scale;
     for (const char *c = t->text; *c != 0; c++, x += 6 * scale)
@@ -261,10 +267,11 @@ static void drawQueuedText()
 {
     if (textCount == 0)
         return;
-    if (direct)
+    if (direct || leasedPixels != NULL)
     {
+        const int scale = direct ? 2 : 1;
         for (int i = 0; i < textCount; i++)
-            drawTextDirect(display, &texts[i]);
+            drawTextDirect(display, &texts[i], scale);
         textCount = 0;
         return;
     }
@@ -368,6 +375,7 @@ static void scriptUpdateDisplay()
     livescriptStopIfRequested();
     if (leasedPixels != NULL)
     {
+        drawQueuedText();
         int result = ls.lease->frames_exchange(lease, &leasedPixels);
         if (result != 0)
         {
@@ -391,7 +399,7 @@ static void scriptUpdateDisplay()
     uint8_t *out = rgb888;
     for (uint32_t i = 0; i < n; i++)
     {
-        uint16_t c = frame[i];
+        uint16_t c = wireOrder ? __builtin_bswap16(frame[i]) : frame[i];
         uint8_t r = (uint8_t)((c >> 11) & 31), g = (uint8_t)((c >> 5) & 63), b = (uint8_t)(c & 31);
         *out++ = (uint8_t)((r << 3) | (r >> 2));
         *out++ = (uint8_t)((g << 2) | (g >> 4));
@@ -427,7 +435,7 @@ static void scriptSetPixelSize(int size)
 
 static void scriptClear()
 {
-    if (direct && display != NULL)
+    if ((direct || leasedPixels != NULL) && display != NULL)
         for (uint32_t y = 0; y < height; y++)
             memset(display + (size_t)y * stride, 0, (size_t)width * 2);
     else if (frame != NULL)
@@ -512,6 +520,7 @@ static void releaseScreen()
     if (direct)
         ls.fb->release(); // before the lease: the terminal is redrawn after it
     direct = false;
+    wireOrder = false;
     keepFrame = false;
     forgetUnderText();
     if (surface != NULL)
