@@ -19,13 +19,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include <strings.h>
+#include <stddef.h>
 
 #include "asm_execute.h"
 #include "binding.h"
 #include "compile_progress.h"
 #include "script_executable.h"
 
-#define LIVESCRIPT_VERSION "0.7.0"
+#define LIVESCRIPT_VERSION "0.8.0"
 // The worker's stack, from the thread service (internal RAM, one block):
 // 16 KB, its largest, or less when internal RAM is short (Wi-Fi on a board
 // with a large panel). The compiler needs about 9 KB for ballshader.sc;
@@ -71,6 +74,9 @@ static inline uint16_t swap16(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8
 // for a script that only redraws what changed (a 768 KB copy, 50 to 77 ms a
 // frame on the MaTouch; a plain swap takes none).
 static bool keepFrame = false;
+// where pixel (0, 0) is in the back buffer: 0, or the middle of the panel
+// (setResolution(W400x240))
+static uint32_t frameOrigin = 0;
 
 static void releaseScreen();
 
@@ -118,6 +124,8 @@ static void scriptEnableGraphicMode()
         stride = fbStride;
         display = ls.fb->back();
         monochrome = 0;
+        if (swappedColors) // swapColorBytes(1) came first
+            (void)ls.fb->set_swapped(1);
         return;
     }
     width = w;
@@ -299,7 +307,7 @@ static void showDirect()
         saveUnderText(slot, drawn);
     drawQueuedText();
     ls.fb->show(keepFrame ? 1 : 0);
-    display = ls.fb->back();
+    display = ls.fb->back() + frameOrigin;
     if (keepFrame)
     {
         // the copy of the screen has the text: what was under it, back
@@ -357,6 +365,7 @@ static void scriptSetPixelSize(int size)
         return;
     width = w;
     height = h;
+    frameOrigin = 0;
     display = ls.fb->back();
     forgetUnderText(); // both buffers were cleared
 }
@@ -395,6 +404,277 @@ static int scriptLoadFile(const char *name, uint8_t *buffer, int max)
     }
     return (int)done;
 }
+
+// ---- solarOSmatouch's asm names ----
+//
+// What the games written for solarOSmatouch's `asm` command (its
+// examples/asm) find there besides the names above, so that they run here
+// as they are: the command's parameters, the WAD next to the script, the
+// Game Boy cartridges, setResolution() and a few maths functions.
+
+// livescript run game.sc 1 2: argc 2, arg(0) 1, argstr(1) "2"
+#define ARGS_MAX 8
+static int scriptArgc = 0;
+static char scriptArgText[ARGS_MAX][64];
+
+static void setScriptArgs(char **texts, int count)
+{
+    scriptArgc = 0;
+    for (int i = 0; i < count && i < ARGS_MAX; i++)
+    {
+        snprintf(scriptArgText[i], sizeof(scriptArgText[i]), "%s", texts[i] != NULL ? texts[i] : "");
+        scriptArgc = i + 1;
+    }
+}
+
+static int scriptArg(int i) { return i >= 0 && i < scriptArgc ? (int)strtol(scriptArgText[i], NULL, 0) : 0; }
+static float scriptArgf(int i) { return i >= 0 && i < scriptArgc ? strtof(scriptArgText[i], NULL) : 0.0f; }
+static char *scriptArgstr(int i)
+{
+    static char empty[1] = "";
+    return i >= 0 && i < scriptArgc ? scriptArgText[i] : empty;
+}
+
+// The whole of a file into a new block (at least `least` bytes), or NULL;
+// `quiet`: nothing said when there is no such file.
+static uint8_t *loadWhole(const char *path, uint32_t *size, uint32_t least, bool quiet)
+{
+    char resolved[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    void *ctx = ls.storage->context;
+    uint32_t n = 0;
+    if (ls.storage->resolve_path(ctx, path, resolved, sizeof(resolved)) != 0 ||
+        ls.storage->file_size(ctx, resolved, &n) != 0)
+    {
+        if (!quiet)
+            livescriptPrint("livescript: %s: no such file\n", path);
+        return NULL;
+    }
+    uint8_t *data = (uint8_t *)malloc(n > least ? n : least);
+    if (data == NULL)
+    {
+        livescriptPrint("livescript: %s: no memory for its %u bytes\n", path, (unsigned)n);
+        return NULL;
+    }
+    uint32_t done = 0;
+    while (done < n)
+    {
+        size_t part = n - done > SOLAR_OS_NATIVE_STORAGE_READ_MAX ? SOLAR_OS_NATIVE_STORAGE_READ_MAX : n - done;
+        size_t got = 0;
+        if (ls.storage->read_file(ctx, resolved, done, data + done, part, &got) != 0 || got == 0)
+        {
+            livescriptPrint("livescript: %s: cannot read it\n", path);
+            free(data);
+            return NULL;
+        }
+        done += (uint32_t)got;
+    }
+    *size = n;
+    return data;
+}
+
+// The WAD next to the script (game.sc or game.bin -> game.wad), read before
+// main(): wad[] its bytes, wadLoaded 1 when there is one, wadFind("TITLEPIC")
+// and wadSprite("HUSK", frame, angle) where a lump starts in wad[], -1 if
+// none. A WAD: "PWAD", the number of entries, where the directory is; the
+// directory: offset, size, an 8-character name each.
+static uint8_t *wad = NULL;
+static int wadLoaded = 0;
+
+static void loadWad(const char *script)
+{
+    char path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    const char *dot = strrchr(script, '.');
+    int stem = dot != NULL && strchr(dot, '/') == NULL ? (int)(dot - script) : (int)strlen(script);
+    snprintf(path, sizeof(path), "%.*s.wad", stem, script);
+    uint32_t size = 0;
+    wad = loadWhole(path, &size, 12, true);
+    if (wad != NULL && (size < 12 || memcmp(wad + 1, "WAD", 3) != 0))
+    {
+        livescriptPrint("livescript: %s: not a WAD, ignored\n", path);
+        free(wad);
+        wad = NULL;
+    }
+    wadLoaded = wad != NULL ? 1 : 0;
+}
+
+static int scriptWadFind(const char *name)
+{
+    if (wad == NULL || name == NULL)
+        return -1;
+    int32_t n, dir;
+    memcpy(&n, wad + 4, 4);
+    memcpy(&dir, wad + 8, 4);
+    for (int i = 0; i < n; i++)
+    {
+        const uint8_t *e = wad + dir + 16 * i;
+        if (strncmp((const char *)e + 8, name, 8) == 0)
+        {
+            int32_t pos;
+            memcpy(&pos, e, 4);
+            return pos;
+        }
+    }
+    return -1;
+}
+
+static int scriptWadSprite(const char *prefix, int frame, int angle)
+{
+    char name[9];
+    snprintf(name, sizeof(name), "%s%c%d", prefix, 'A' + frame, angle);
+    return scriptWadFind(name);
+}
+
+// The Game Boy emulator's cartridges (gameboy.sc): the .gb files of the
+// script's folder, /flash and /sdcard. romCount() lists them again,
+// romNameChar(i, j) gives the letters of a name, romLoad(i) reads one for
+// rom[] and returns its size (0 when it can't).
+#define ROMS_MAX 64
+static char (*romPaths)[SOLAR_OS_NATIVE_STORAGE_PATH_MAX] = NULL;
+static int romCount = 0;
+static uint8_t *rom = NULL;
+
+static void listRoms(const char *dir)
+{
+    char resolved[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    void *ctx = ls.storage->context;
+    if (ls.storage->resolve_path(ctx, dir, resolved, sizeof(resolved)) != 0)
+        return;
+    const size_t len = strlen(resolved);
+    for (int i = 0; i < romCount; i++) // listed already (the script's folder)
+    {
+        const char *slash = strrchr(romPaths[i], '/');
+        if ((size_t)(slash - romPaths[i]) == len && strncmp(romPaths[i], resolved, len) == 0)
+            return;
+    }
+    solar_os_native_storage_entry_v1_t e;
+    bool more = true;
+    for (uint32_t cursor = 0; more && romCount < ROMS_MAX; cursor++)
+    {
+        if (ls.storage->directory_entry(ctx, resolved, cursor, &e, &more) != 0)
+            break;
+        size_t n = strlen(e.name);
+        if ((e.flags & SOLAR_OS_NATIVE_STORAGE_ENTRY_FILE) && n > 3 && strcasecmp(e.name + n - 3, ".gb") == 0 &&
+            len + n + 2 <= SOLAR_OS_NATIVE_STORAGE_PATH_MAX)
+        {
+            char *out = romPaths[romCount++];
+            memcpy(out, resolved, len);
+            out[len] = '/';
+            memcpy(out + len + 1, e.name, n + 1);
+        }
+    }
+}
+
+static int scriptRomCount()
+{
+    const solar_os_native_storage_api_v1_t *s = ls.storage;
+    if (s->struct_size < offsetof(solar_os_native_storage_api_v1_t, directory_entry) + sizeof(void *) ||
+        s->directory_entry == NULL)
+        return 0;
+    if (romPaths == NULL &&
+        (romPaths = (char (*)[SOLAR_OS_NATIVE_STORAGE_PATH_MAX])malloc(ROMS_MAX * SOLAR_OS_NATIVE_STORAGE_PATH_MAX)) == NULL)
+        return 0;
+    romCount = 0;
+    char folder[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    const char *slash = strrchr(scriptPath, '/');
+    if (slash != NULL)
+        snprintf(folder, sizeof(folder), "%.*s", slash == scriptPath ? 1 : (int)(slash - scriptPath), scriptPath);
+    else
+        snprintf(folder, sizeof(folder), ".");
+    listRoms(folder);
+    listRoms("/flash");
+    listRoms("/sdcard");
+    return romCount;
+}
+
+static int scriptRomNameChar(int i, int j)
+{
+    if (i < 0 || i >= romCount || j < 0)
+        return 0;
+    const char *name = strrchr(romPaths[i], '/') + 1;
+    return j < (int)strlen(name) ? (uint8_t)name[j] : 0;
+}
+
+static int scriptRomLoad(int i)
+{
+    free(rom);
+    rom = NULL;
+    if (i < 0 || i >= romCount)
+        return 0;
+    uint32_t size = 0;
+    // 32 KB at least: the emulator reads the first two banks
+    rom = loadWhole(romPaths[i], &size, 32768, false);
+    if (rom != NULL && size > 4u * 1024u * 1024u)
+    {
+        free(rom);
+        rom = NULL;
+    }
+    return rom != NULL ? (int)size : 0;
+}
+
+static void releaseAsmNames()
+{
+    free(wad);
+    wad = NULL;
+    wadLoaded = 0;
+    free(rom);
+    rom = NULL;
+    free(romPaths);
+    romPaths = NULL;
+    romCount = 0;
+    scriptArgc = 0;
+}
+
+// setResolution(): asm's resolutions are values here. Mwxh: each pixel
+// 800 / w panel pixels square (setPixelSize()); W400x240: 400 x 240 pixels
+// shown once, in the middle of the panel (pixel size 1, `display` starting
+// there, rows still `stride` apart, black around).
+static int resolutionValues[] = {1, 2, 3, 4, 5, 7};
+static const char *const resolutionNames[] = {"M800x480", "M400x240", "M266x160", "M200x120", "M160x96", "W400x240"};
+
+// asm's games draw what the MaTouch's 800 x 480 panel gives them at that
+// pixel size: on a smaller screen (or one without the panel's frame buffer
+// that is smaller), they would write past the frame. Stopped instead.
+static void needScreen(uint32_t w, uint32_t h)
+{
+    if (width >= w && height >= h)
+        return;
+    livescriptPrint("livescript: this script needs %u x %u pixels, the screen gives %u x %u\n", (unsigned)w,
+                    (unsigned)h, (unsigned)width, (unsigned)height);
+    releaseScreen();
+    livescriptAbort();
+}
+
+// setPixelsize(n), asm's spelling: setPixelSize(n), and the 800 / n x 480 / n
+// picture asm gives there
+static void scriptAsmSetPixelSize(int size)
+{
+    scriptSetPixelSize(size);
+    if (size >= 1 && size <= 5)
+        needScreen(800 / size, 480 / size);
+}
+
+static void scriptSetResolution(int r)
+{
+    if (r != 7)
+    {
+        scriptAsmSetPixelSize(r);
+        return;
+    }
+    scriptSetPixelSize(1);
+    needScreen(400, 240);
+    if (!direct)
+        return;
+    frameOrigin = ((height - 240) / 2) * stride + (width - 400) / 2;
+    width = 400;
+    height = 240;
+    display = ls.fb->back() + frameOrigin;
+}
+
+static float scriptSin(float x) { return sinf(x); }
+static float scriptAtan2(float y, float x) { return atan2f(y, x); }
+static float scriptHypot(float x, float y) { return hypotf(x, y); }
+static float scriptLog(float x) { return logf(x); }
+static uint8_t scriptSin8(uint8_t theta) { return (uint8_t)(128.0f + 127.0f * sinf(theta * (6.2831853f / 256.0f))); }
 
 static void scriptClear()
 {
@@ -633,6 +913,7 @@ static void releaseScreen()
     direct = false;
     keepFrame = false;
     swappedColors = false;
+    frameOrigin = 0;
     forgetUnderText();
     if (surface != NULL)
         (void)ls.lease->gfx_release(lease);
@@ -702,7 +983,7 @@ static void bindAll()
     bindFunction((char *)"void", (char *)"swapColorBytes", (char *)"int", (void *)scriptSwapColorBytes);
     bindFunction((char *)"int", (char *)"loadFile", (char *)"char*,uint8_t*,int", (void *)scriptLoadFile);
     bindFunction((char *)"void", (char *)"setPixelSize", (char *)"int", (void *)scriptSetPixelSize);
-    bindFunction((char *)"void", (char *)"setPixelsize", (char *)"int", (void *)scriptSetPixelSize);
+    bindFunction((char *)"void", (char *)"setPixelsize", (char *)"int", (void *)scriptAsmSetPixelSize);
     bindFunction((char *)"uint16_t", (char *)"color565", (char *)"int,int,int", (void *)scriptColor565);
     bindFunction((char *)"uint16_t", (char *)"hsv2", (char *)"int,int,int", (void *)scriptHsv2);
     bindFunction((char *)"void", (char *)"drawText", (char *)"int,int,char*", (void *)scriptDrawText);
@@ -714,6 +995,27 @@ static void bindAll()
     bindVariable((char *)"uint32_t", (char *)"height", NULL, (void *)&height);
     bindVariable((char *)"uint32_t", (char *)"stride", NULL, (void *)&stride);
     bindVariable((char *)"uint32_t", (char *)"monochrome", NULL, (void *)&monochrome);
+    // solarOSmatouch's asm names
+    bindVariable((char *)"int", (char *)"argc", NULL, (void *)&scriptArgc);
+    bindFunction((char *)"int", (char *)"arg", (char *)"int", (void *)scriptArg);
+    bindFunction((char *)"float", (char *)"argf", (char *)"int", (void *)scriptArgf);
+    bindFunction((char *)"char *", (char *)"argstr", (char *)"int", (void *)scriptArgstr);
+    bindVariable((char *)"uint8_t *", (char *)"wad", NULL, (void *)&wad);
+    bindVariable((char *)"int", (char *)"wadLoaded", NULL, (void *)&wadLoaded);
+    bindFunction((char *)"int", (char *)"wadFind", (char *)"char*", (void *)scriptWadFind);
+    bindFunction((char *)"int", (char *)"wadSprite", (char *)"char*,int,int", (void *)scriptWadSprite);
+    bindFunction((char *)"int", (char *)"romCount", NULL, (void *)scriptRomCount);
+    bindFunction((char *)"int", (char *)"romNameChar", (char *)"int,int", (void *)scriptRomNameChar);
+    bindFunction((char *)"int", (char *)"romLoad", (char *)"int", (void *)scriptRomLoad);
+    bindVariable((char *)"uint8_t *", (char *)"rom", NULL, (void *)&rom);
+    for (size_t i = 0; i < sizeof(resolutionValues) / sizeof(resolutionValues[0]); i++)
+        bindVariable((char *)"int", (char *)resolutionNames[i], NULL, (void *)&resolutionValues[i]);
+    bindFunction((char *)"void", (char *)"setResolution", (char *)"int", (void *)scriptSetResolution);
+    bindFunction((char *)"float", (char *)"sin", (char *)"float", (void *)scriptSin);
+    bindFunction((char *)"float", (char *)"atan2", (char *)"float,float", (void *)scriptAtan2);
+    bindFunction((char *)"float", (char *)"hypot", (char *)"float,float", (void *)scriptHypot);
+    bindFunction((char *)"float", (char *)"log", (char *)"float", (void *)scriptLog);
+    bindFunction((char *)"uint8_t", (char *)"sin8", (char *)"uint8_t", (void *)scriptSin8);
 }
 
 // ---- files ----
@@ -887,6 +1189,7 @@ static int run(const char *name)
     free(data);
     if (!exec.isExeExists())
         return 1; // the compiler or the loader has said why
+    loadWad(name);
     if (!livescriptCodePublished(true))
     {
         // the firmware could not make the code visible to instruction fetch:
@@ -902,6 +1205,7 @@ static int run(const char *name)
     bool completed = exec.execute("main");
     livescriptSetRunning(NULL);
     releaseScreen();
+    releaseAsmNames();
     exec.free();
     return completed ? 0 : 1;
 }
@@ -909,7 +1213,7 @@ static int run(const char *name)
 static void usage()
 {
     livescriptPrint("livescript " LIVESCRIPT_VERSION " (ESPLiveScript 2)\n"
-                    "  livescript run FILE.sc             compile and run main()\n"
+                    "  livescript run FILE.sc [ARGS]      compile and run main() (argc, arg(i), argstr(i))\n"
                     "  livescript run FILE.bin            load a compiled script and run main()\n"
                     "  livescript check FILE.sc           compile only, report errors\n"
                     "  livescript compile FILE.sc [-o OUT.bin]\n"
@@ -948,10 +1252,11 @@ extern "C" __attribute__((visibility("default"))) int main(int argc, char **argv
         return 1;
     Job job = {NULL, NULL, NULL, 1, false};
     bool bad = false;
-    if (argc == 2 && (endsWith(argv[1], ".sc") || endsWith(argv[1], ".bin")))
+    if (argc >= 2 && (endsWith(argv[1], ".sc") || endsWith(argv[1], ".bin")))
     {
         job.command = "run";
         job.name = argv[1];
+        setScriptArgs(argv + 2, argc - 2); // the script's own parameters
     }
     else if (argc >= 3)
     {
@@ -959,8 +1264,9 @@ extern "C" __attribute__((visibility("default"))) int main(int argc, char **argv
         job.name = argv[2];
         if (strcmp(job.command, "compile") == 0 && argc == 5 && strcmp(argv[3], "-o") == 0)
             job.out = argv[4];
-        else if (argc != 3 || (strcmp(job.command, "run") != 0 && strcmp(job.command, "check") != 0 &&
-                               strcmp(job.command, "compile") != 0))
+        else if (strcmp(job.command, "run") == 0)
+            setScriptArgs(argv + 3, argc - 3); // the script's own parameters
+        else if (argc != 3 || (strcmp(job.command, "check") != 0 && strcmp(job.command, "compile") != 0))
             bad = true;
     }
     else

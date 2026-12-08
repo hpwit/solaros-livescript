@@ -31,7 +31,7 @@ installing, `load PATH/livescript.app.elf run blink.sc` works too.
 
 | Command | What it does |
 |---|---|
-| `livescript run FILE.sc` | compiles the script in memory and calls its `main()` |
+| `livescript run FILE.sc [ARGS]` | compiles the script in memory and calls its `main()`; ARGS are the script's own (`argc`, `arg(i)`) |
 | `livescript check FILE.sc` | only compiles it, and reports its errors with their line and position |
 | `livescript compile FILE.sc` | compiles it and saves the result to `FILE.bin` (next to the script) |
 | `livescript compile FILE.sc -o OUT.bin` | the same, to `OUT.bin` |
@@ -89,6 +89,13 @@ The compiler's own built-ins (`printf`, `printfln`, `alloc`, `free`,
 | `int pause()` | waits for a character key and returns it |
 | `void swapColorBytes(int on)` | 1: the script's pixels have their two bytes swapped, as the MaTouch sketches and solarOSmatouch's games draw them (`color565()` and `hsv2()` too) |
 | `int loadFile(char *name, uint8_t *buffer, int max)` | up to `max` bytes of a file into `buffer` (a name without `/` is next to the script); the number read, or -1 |
+| `int argc`, `int arg(int i)`, `float argf(int i)`, `char *argstr(int i)` | the script's parameters: `livescript run game.sc 1` |
+| `uint8_t *wad`, `int wadLoaded`, `int wadFind(char *name)`, `int wadSprite(char *prefix, int frame, int angle)` | the WAD next to the script (`game.sc` → `game.wad`), read before `main()`; where a lump starts in `wad[]`, -1 if none |
+| `void setResolution(r)`: `M800x480`, `M400x240`, `M266x160`, `M200x120`, `M160x96`, `W400x240` | asm's resolutions: a pixel size, or `W400x240`, 400x240 in the middle of the panel, each pixel once |
+| `int romCount()`, `int romNameChar(int i, int j)`, `int romLoad(int i)`, `uint8_t *rom` | the `.gb` files of the script's folder, `/flash` and `/sdcard`, for the Game Boy emulator |
+| `float sin(float)`, `atan2(float, float)`, `hypot(float, float)`, `log(float)`, `uint8_t sin8(uint8_t)` | maths |
+
+`setPixelsize()` (asm's spelling) and `setResolution()` stop the script with a message on a screen smaller than what solarOSmatouch's 800x480 panel gives at that size: its games would draw past the frame.
 
 The first of them takes the keyboard the command was typed on (the input
 service's `keyboard_open`, without the desktop's shortcuts, so that the arrows
@@ -118,6 +125,7 @@ The examples, from a display shell:
 | [ballshader.sc](examples/ballshader.sc) | a chrome ball over a checkerboard, ray traced by a shader: the compiler's vector code for the S3's PIE instructions, 8 pixels at a time (400x240, each pixel 2x2 with the panel's frame buffer, else in the middle of the screen) |
 | [tetris.sc](examples/tetris.sc) | Tetris, from solarOSmatouch's examples: Q/D or the arrows to move, Z or Up to turn, S or Down, Space to drop (400x240, 2x2 pixels on the MaTouch) |
 | [gt32.sc](examples/gt32.sc) | GT 32: a city to drive and walk in, traffic, people, police (the compiler's CitySandbox, made by `tools/make_gt32.py`; needs [gt32.wad](examples/gt32.wad) next to it, and a 400x240 screen). About 3900 lines: 47 KB of code, compiled in 50 s on the MaTouch |
+| [driftwing.sc](examples/driftwing.sc), [gameboy.sc](examples/gameboy.sc), [ironforge.sc](examples/ironforge.sc), [lumenfall.sc](examples/lumenfall.sc), [mazechase.sc](examples/mazechase.sc), [neonracer.sc](examples/neonracer.sc), [prismbreak.sc](examples/prismbreak.sc), [valmora.sc](examples/valmora.sc), [valmoralow.sc](examples/valmoralow.sc), [vault13h.sc](examples/vault13h.sc), [wickwire.sc](examples/wickwire.sc), [wickwirelow.sc](examples/wickwirelow.sc) | solarOSmatouch's games (its `examples/asm`), copied by `tools/make_games.py`: each with its WAD next to it when it has one (about 4 MB in all: the SD card). Compiled in QEMU; not yet played on the MaTouch |
 | [hello.sc](examples/hello.sc), [blink.sc](examples/blink.sc) | text only, from any shell |
 
 The language is in the compiler's
