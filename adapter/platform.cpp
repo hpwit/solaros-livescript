@@ -62,6 +62,8 @@ bool livescriptConnect()
                                                               THROUGH(solar_os_native_display_lease_api_v1_t, close));
     ls.gfx = service<solar_os_native_gfx_api_v1_t>(SOLAR_OS_NATIVE_GFX_SERVICE, SOLAR_OS_NATIVE_GFX_ABI,
                                                   THROUGH(solar_os_native_gfx_api_v1_t, present));
+    ls.input = service<solar_os_native_input_api_v1_t>(SOLAR_OS_NATIVE_INPUT_SERVICE, SOLAR_OS_NATIVE_INPUT_ABI,
+                                                      THROUGH(solar_os_native_input_api_v1_t, keyboard_close));
     ls.code = service<solar_os_native_code_api_v1_t>(SOLAR_OS_NATIVE_CODE_SERVICE, SOLAR_OS_NATIVE_CODE_ABI,
                                                     THROUGH(solar_os_native_code_api_v1_t, publish));
     ls.fb = service<solar_os_native_framebuffer_api_v1_t>(SOLAR_OS_NATIVE_FRAMEBUFFER_SERVICE,
@@ -105,7 +107,38 @@ bool livescriptDrain()
     return any;
 }
 
+// A progress line (livescriptProgressLine()) stays open until something else
+// is written: that starts on the next line.
+static bool progressOpen = false;
+
+static void writeOut(const char *text, size_t length);
+
 void livescriptWrite(const char *text, size_t length)
+{
+    if (progressOpen && length > 0)
+    {
+        progressOpen = false;
+        writeOut("\n", 1);
+    }
+    writeOut(text, length);
+}
+
+void livescriptProgressLine(const char *text)
+{
+    writeOut(text, strlen(text));
+    progressOpen = true;
+}
+
+void livescriptProgressEnd()
+{
+    if (progressOpen)
+    {
+        progressOpen = false;
+        writeOut("\n", 1);
+    }
+}
+
+static void writeOut(const char *text, size_t length)
 {
     if (!ringOn)
     {
@@ -531,7 +564,8 @@ void livescriptSetRunning(executable *ex) { running = ex; }
 
 void livescriptStopIfRequested()
 {
-    if (running != NULL && running->runtimeUnwind != NULL && livescriptStopRequested())
+    if (running != NULL && running->runtimeUnwind != NULL &&
+        (livescriptStopRequested() || livescriptPollKeyboard()))
     {
         executable *ex = running;
         running = NULL;

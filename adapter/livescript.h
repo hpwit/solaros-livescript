@@ -7,6 +7,8 @@
 #include "solar_os_native_abi.h"
 #include "solar_os_native_display_lease_abi.h"
 #include "solar_os_native_gfx_abi.h"
+#include "solar_os_native_input_abi.h"
+#include "solar_os_key_codes.h"
 #include "solar_os_native_libc_abi.h"
 #include "solar_os_native_service_abi.h"
 #include "solar_os_native_storage_abi.h"
@@ -25,6 +27,7 @@ struct LiveScriptHost
     const solar_os_native_thread_api_v1_t *thread;      // optional: a worker with its own stack
     const solar_os_native_display_lease_api_v1_t *lease; // optional: borrowing the screen
     const solar_os_native_gfx_api_v1_t *gfx;            // optional: drawing on it
+    const solar_os_native_input_api_v1_t *input;        // optional: the keyboard
     const solar_os_native_code_api_v1_t *code;          // optional (proposed): running compiled code
     const solar_os_native_framebuffer_api_v1_t *fb;     // optional (proposed): the panel's frame buffer
 };
@@ -42,6 +45,12 @@ void livescriptWrite(const char *text, size_t length);
 void livescriptCapture(bool on);
 bool livescriptDrain();
 void livescriptPrint(const char *format, ...) __attribute__((format(printf, 1, 2)));
+// A line rewritten in place ("\rcompiling..."): the next other output starts
+// below it; livescriptProgressEnd() ends it now.
+void livescriptProgressLine(const char *text);
+void livescriptProgressEnd();
+// Drain captured keys and report Ctrl+C to the script's cancellation check.
+bool livescriptPollKeyboard();
 
 // True once Ctrl+C (or the shell closing) asked the command to stop.
 bool livescriptStopRequested();

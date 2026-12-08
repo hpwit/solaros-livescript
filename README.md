@@ -43,6 +43,8 @@ playground run hello-livescript
 | `livescript run FILE.bin` | Load a compiled script and call its `main()`. |
 | `livescript FILE.sc` or `livescript FILE.bin` | Run the given file. |
 
+The shell displays compile progress for `run FILE.sc`, `check`, and `compile`.
+
 Share `.sc` sources. Compiled `.bin` files contain Xtensa machine code and
 depend on the LiveScript runtime version that produced them. Playground
 entries use `.sc` files. LiveScript scripts currently take no command-line
@@ -55,10 +57,10 @@ primary display while running. SolarOS redraws the terminal when they exit.
 
 ## What a script can call
 
-The compiler's own built-ins (`printf`, `printfln`, `alloc`, `free`,
-`readInt`, `writeInt`, the vector helpers), and the following functions and variables from SolarOS. The module currently
-exposes timing and display access. The Python and Lua APIs for input, files,
-audio, networking and hardware peripherals are unavailable to scripts.
+Scripts can call the compiler's built-ins (`printf`, `printfln`, `alloc`,
+`free`, `readInt`, `writeInt`, and the vector helpers) and the LiveScript
+bindings below. LiveScript 0.7.0 adds keyboard input, file reads, and
+RGB565 byte-order control.
 
 | | |
 |---|---|
@@ -77,6 +79,19 @@ audio, networking and hardware peripherals are unavailable to scripts.
 | `void drawText(int x, int y, char *text)`, `void drawNumber(int x, int y, int n)` | text over the frame at the next `updateDisplay()` (y: the baseline) |
 | `void textColor(int r, int g, int b)` | their colour |
 | `uint32_t monochrome` | 1 on a black-and-white display |
+| `int readKey()` | next key press or repeat, 0 when none is queued. Returns a character or key code, including 128–131 for Up, Down, Left, and Right, 27 for Escape, and 10 for Enter |
+| `int keyHeld(int c)` | 1 while a key that produced `c` is held |
+| `int pause()` | discard queued keys and wait for an ASCII key. Returns 0 if keyboard capture is unavailable |
+| `void swapColorBytes(int on)` | 1 makes `color565()` and `hsv2()` return high-byte-first pixels. It also selects high-byte-first pixels for `enableGraphicMode()`. Set 0 to restore the defaults |
+| `int loadFile(char *name, uint8_t *buffer, int max)` | read up to `max` bytes into `buffer`. A bare filename resolves next to the running `.sc` or `.bin`. Returns the number of bytes read or -1 on error |
+
+Call `swapColorBytes(1)` before `enableGraphicMode()` to let LiveScript
+select a compatible display path.
+
+The first keyboard call tries to capture a ready input source, preferring
+keyboards and sources with more key events. LiveScript releases that source
+when the script ends. Captured keys reach the script without desktop shortcuts,
+and Ctrl+C stops the script.
 
 With `enableGraphicMode()`, the frame goes through the lease's drawing surface
 (`gfx.blit_raster`, `gfx.text`, `gfx.present`), which SolarOS converts for
@@ -85,7 +100,8 @@ gray patterns on e-paper and reflective LCDs. E-paper shows a frame in about a
 second.
 
 `enableDirectGraphicMode()` uses the frame presenter in `display.lease`.
-Write a full frame in high-byte-first RGB565 using `rgb565swap()` in shaders.
+Write a full frame in high-byte-first RGB565 using `rgb565swap()` in shaders
+or `swapColorBytes(1)` with `color565()` and `hsv2()`.
 SolarOS presents RGB565 directly or dithers it on monochrome targets. Displays
 without a frame presenter use the lease's drawing surface with the same script
 pixel format. Always read `width`, `height`, and `stride` after opening the lease.
@@ -100,8 +116,9 @@ With `enableGraphicMode()` and the optional `framebuffer` service,
 buffers at the next vertical blank. `keepFrame(1)` copies the displayed
 pixels to the next buffer. See [host hooks](docs/host-hooks.md).
 
-The examples run from any shell. The graphical examples use the primary display
-and adapt to its dimensions.
+The examples run from any shell. Graphical examples use the primary display.
+Tetris and GT 32 use a 400×240 logical canvas that fits the current display.
+Both games use a keyboard for controls.
 
 | | |
 |---|---|
@@ -109,6 +126,8 @@ and adapt to its dimensions.
 | [bouncingballs.sc](examples/bouncingballs.sc) | 20 balls bouncing off the edges, colours from `hsv2()` |
 | [ballshader.sc](examples/ballshader.sc) | a chrome ball over a checkerboard, ray traced eight pixels at a time and scaled to fit the display |
 | [mandelbrot_direct.sc](examples/mandelbrot_direct.sc) | a 500-frame Mandelbrot zoom using the RGB565 frame presenter. Reports shader time, buffer exchange time and the presenter frame counts |
+| [tetris.sc](examples/tetris.sc) | falling blocks. Use the arrows or Q/D to move, Z or Up to turn, S or Down to descend, and Space to drop |
+| [gt32.sc](examples/gt32.sc) | the compiler's CitySandbox port. Keep [gt32.wad](examples/gt32.wad) next to the script. Use the arrows or Q/D/Z/S to move, Enter or E to select, Space to brake, and Escape for the title screen |
 | [hello.sc](examples/hello.sc), [blink.sc](examples/blink.sc) | text only, from any shell |
 
 See the [language reference](https://github.com/hpwit/new-parser#readme) and

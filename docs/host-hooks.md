@@ -37,3 +37,10 @@ Scripts get `width`, `height`, `stride`, and `monochrome` from the adapter,
 so they can use the same source across supported displays. The
 [LiveScript guide](../README.md) describes the drawing functions and buffer
 lifetime.
+
+## Keyboard access
+
+The optional `input` service lets LiveScript capture a ready key-event source
+for the lifetime of a script. The adapter resolves layout-dependent keys,
+tracks held keys by physical identity, and closes the capture on exit. Scripts
+can still compile on firmware without keyboard capture.

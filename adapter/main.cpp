@@ -25,7 +25,7 @@
 #include "compile_progress.h"
 #include "script_executable.h"
 
-#define LIVESCRIPT_VERSION "0.5.0"
+#define LIVESCRIPT_VERSION "0.7.0"
 // The worker's stack, from the thread service (internal RAM, one block):
 // 16 KB, its largest, or less when internal RAM is short (Wi-Fi on a board
 // with a large panel). The compiler needs about 9 KB for ballshader.sc;
@@ -65,6 +65,7 @@ static bool direct = false; // drawing into the panel's frame buffer (ls.fb)
 static uint8_t *leasedPixels = NULL; // writable buffer from the RGB565 presenter
 static bool wireOrder = false; // RGB565 byte order requested by enableDirectGraphicMode()
 static uint32_t leasedSubmissions = 0;
+static bool swappedColors = false; // swapColorBytes() setting for scripts and the optional panel buffer
 // With the panel's frame buffer, updateDisplay() swaps the two buffers, as
 // the MaTouch sketches and solarOSmatouch did: the next back buffer holds the
 // frame before last. keepFrame(1): it starts as a copy of the screen instead,
@@ -73,6 +74,14 @@ static uint32_t leasedSubmissions = 0;
 static bool keepFrame = false;
 
 static void releaseScreen();
+static void scriptSwapColorBytes(int on);
+
+static bool canSetFramebufferByteOrder()
+{
+    const auto *fb = ls.fb;
+    return fb != NULL && fb->struct_size >= offsetof(solar_os_native_framebuffer_api_v1_t, set_swapped)
+                                            + sizeof(fb->set_swapped) && fb->set_swapped;
+}
 
 static bool canPresentLeasedFrames(uint16_t width)
 {
@@ -151,7 +160,8 @@ static void enableGraphics(bool leasedFrames)
             if (openLeasedFrames(w, h) != 0)
                 why = "could not open the RGB565 frame presenter";
         }
-        else if (!leasedFrames && ls.fb != NULL && ls.fb->acquire(&fbWidth, &fbHeight, &fbStride) == 0)
+        else if (!leasedFrames && ls.fb != NULL && (!swappedColors || canSetFramebufferByteOrder()) &&
+                 ls.fb->acquire(&fbWidth, &fbHeight, &fbStride) == 0)
             direct = true;
         else if ((frame = (uint16_t *)calloc((size_t)w * h, sizeof(uint16_t))) == NULL ||
                  (rgb888 = (uint8_t *)malloc((size_t)w * h * 3)) == NULL)
@@ -174,6 +184,8 @@ static void enableGraphics(bool leasedFrames)
         stride = fbStride;
         display = ls.fb->back();
         monochrome = 0;
+        if (swappedColors)
+            scriptSwapColorBytes(1);
         return;
     }
     width = w;
@@ -215,7 +227,7 @@ static void queueText(int x, int y, const char *text)
         textColor565 = monochrome ? 0 : 0xFFFF;
         textColorSet = true;
     }
-    q->color = leasedPixels != NULL ? __builtin_bswap16(textColor565) : direct ? textColor565 : textColor;
+    q->color = (direct || leasedPixels != NULL) ? textColor565 : textColor;
     strncpy(q->text, text != NULL ? text : "", sizeof(q->text) - 1);
     q->text[sizeof(q->text) - 1] = 0;
 }
@@ -240,10 +252,11 @@ static void scriptTextColor(int r, int g, int b)
 
 // Text straight into the frame buffer: the 5x7 font at twice its size, 12
 // pixels a character, the baseline at y as with gfx.text.
-static void drawTextDirect(uint16_t *buffer, const QueuedText *t, int scale)
+static void drawTextDirect(uint16_t *buffer, const QueuedText *t, int scale, bool swap)
 {
     int x = t->x;
     const int top = t->y - 7 * scale;
+    const uint16_t color = swap ? __builtin_bswap16(t->color) : (uint16_t)t->color;
     for (const char *c = t->text; *c != 0; c++, x += 6 * scale)
         for (int col = 0; col < 5; col++)
         {
@@ -257,7 +270,7 @@ static void drawTextDirect(uint16_t *buffer, const QueuedText *t, int scale)
                     {
                         const int px = x + col * scale + dx, py = top + row * scale + dy;
                         if (px >= 0 && py >= 0 && px < (int)width && py < (int)height)
-                            buffer[(size_t)py * stride + px] = (uint16_t)t->color;
+                            buffer[(size_t)py * stride + px] = color;
                     }
             }
         }
@@ -270,8 +283,9 @@ static void drawQueuedText()
     if (direct || leasedPixels != NULL)
     {
         const int scale = direct ? 2 : 1;
+        const bool swap = leasedPixels != NULL || swappedColors;
         for (int i = 0; i < textCount; i++)
-            drawTextDirect(display, &texts[i], scale);
+            drawTextDirect(display, &texts[i], scale, swap);
         textCount = 0;
         return;
     }
@@ -397,9 +411,10 @@ static void scriptUpdateDisplay()
     // RGB565 to RGB888, for blit_raster
     uint32_t n = width * height;
     uint8_t *out = rgb888;
+    const bool swap = wireOrder || swappedColors;
     for (uint32_t i = 0; i < n; i++)
     {
-        uint16_t c = wireOrder ? __builtin_bswap16(frame[i]) : frame[i];
+        uint16_t c = swap ? __builtin_bswap16(frame[i]) : frame[i];
         uint8_t r = (uint8_t)((c >> 11) & 31), g = (uint8_t)((c >> 5) & 63), b = (uint8_t)(c & 31);
         *out++ = (uint8_t)((r << 3) | (r >> 2));
         *out++ = (uint8_t)((g << 2) | (g >> 4));
@@ -433,6 +448,54 @@ static void scriptSetPixelSize(int size)
     forgetUnderText(); // both buffers were cleared
 }
 
+static char scriptPath[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+
+static bool readContents(const char *path, void *buffer, uint32_t size)
+{
+    uint8_t *data = static_cast<uint8_t *>(buffer);
+    uint32_t done = 0;
+    while (done < size)
+    {
+        livescriptStopIfRequested();
+        size_t want = size - done > SOLAR_OS_NATIVE_STORAGE_READ_MAX ? SOLAR_OS_NATIVE_STORAGE_READ_MAX : size - done;
+        size_t got = 0;
+        if (ls.storage->read_file(ls.storage->context, path, done, data + done, want, &got) != 0 || got == 0)
+        {
+            livescriptPrint("livescript: %s: read failed at byte %u\n", path, (unsigned)done);
+            return false;
+        }
+        done += (uint32_t)got;
+    }
+    return true;
+}
+
+static int scriptLoadFile(const char *name, uint8_t *buffer, int max)
+{
+    livescriptStopIfRequested();
+    if (name == NULL || *name == 0 || buffer == NULL || max <= 0)
+        return -1;
+    char joined[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    const char *slash = strrchr(scriptPath, '/');
+    int length = strchr(name, '/') == NULL && slash != NULL
+        ? snprintf(joined, sizeof(joined), "%.*s/%s", (int)(slash - scriptPath), scriptPath, name)
+        : snprintf(joined, sizeof(joined), "%s", name);
+    if (length < 0 || (size_t)length >= sizeof(joined))
+    {
+        livescriptPrint("livescript: loadFile(): path too long\n");
+        return -1;
+    }
+    char path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    void *ctx = ls.storage->context;
+    uint32_t size = 0;
+    if (ls.storage->resolve_path(ctx, joined, path, sizeof(path)) != 0 || ls.storage->file_size(ctx, path, &size) != 0)
+    {
+        livescriptPrint("livescript: loadFile(): %s: cannot open file\n", joined);
+        return -1;
+    }
+    const uint32_t want = size < (uint32_t)max ? size : (uint32_t)max;
+    return readContents(path, buffer, want) ? (int)want : -1;
+}
+
 static void scriptClear()
 {
     if ((direct || leasedPixels != NULL) && display != NULL)
@@ -444,7 +507,19 @@ static void scriptClear()
 
 static uint16_t scriptColor565(int r, int g, int b)
 {
-    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b & 0xF8) >> 3));
+    const uint16_t c = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b & 0xF8) >> 3));
+    return swappedColors ? __builtin_bswap16(c) : c;
+}
+
+static void scriptSwapColorBytes(int on)
+{
+    if (direct && (canSetFramebufferByteOrder() ? ls.fb->set_swapped(on != 0) != 0 : on != 0))
+    {
+        livescriptPrint("livescript: framebuffer cannot change RGB565 byte order\n");
+        livescriptAbort();
+        return;
+    }
+    swappedColors = on != 0;
 }
 
 // FastLED's hsv2rgb_rainbow(h, s, v), as an RGB565 pixel: what scripts
@@ -500,6 +575,170 @@ static uint16_t scriptHsv2(int hue, int sat, int val)
     return scriptColor565(r, g, b);
 }
 
+// ---- the keyboard ----
+//
+// readKey(), keyHeld() and pause(), as solarOSmatouch's asm has them: the
+// first call takes the keyboard (input.keyboard_open, without the desktop's
+// shortcuts, so that the arrows and Tab reach the script) until the script
+// ends. A key is its character (the layout in force) or a SolarOS key code:
+// arrows 128..131 (up, down, left, right), Escape 27, Enter 10. Ctrl+C still
+// stops the script.
+
+static solar_os_native_handle_t keyboard = 0;
+static bool keyboardTried = false;
+static uint8_t keyRing[64];
+static uint8_t keyHead = 0, keyTail = 0;
+struct HeldKey
+{
+    uint16_t physical;
+    uint8_t key;
+};
+static HeldKey heldKeys[SOLAR_OS_INPUT_MAX_PRESSED_KEYS];
+
+// Prefer a keyboard, then the source with the most key events. Leave the
+// dedicated power key to SolarOS.
+static void openKeyboard()
+{
+    if (keyboardTried)
+        return;
+    keyboardTried = true;
+    keyboard = 0;
+    if (ls.input == NULL)
+        return;
+    char best[SOLAR_OS_INPUT_SOURCE_NAME_MAX] = "";
+    uint32_t bestEvents = 0;
+    bool bestIsKeyboard = false;
+    for (size_t i = 0; i < ls.input->source_count(); i++)
+    {
+        solar_os_input_source_info_t info;
+        if (!ls.input->source_get(i, &info) || !info.ready ||
+            (info.capabilities & SOLAR_OS_INPUT_CAP_KEY_EVENTS) == 0 || strcmp(info.name, "system-key") == 0)
+            continue;
+        solar_os_input_source_diagnostics_t diagnostics;
+        const uint32_t events = ls.input->source_get_diagnostics(info.source, &diagnostics) ? diagnostics.key_events : 0;
+        const bool isKeyboard = info.source_class == SOLAR_OS_INPUT_SOURCE_KEYBOARD;
+        if (best[0] == 0 || (isKeyboard && !bestIsKeyboard) || (isKeyboard == bestIsKeyboard && events > bestEvents))
+        {
+            strncpy(best, info.name, sizeof(best) - 1);
+            best[sizeof(best) - 1] = 0;
+            bestEvents = events;
+            bestIsKeyboard = isKeyboard;
+        }
+    }
+    if (best[0] == 0 || ls.input->keyboard_open(best, false, &keyboard) != 0)
+        keyboard = 0;
+}
+
+static void closeKeyboard()
+{
+    if (keyboard != 0)
+        (void)ls.input->keyboard_close(keyboard);
+    keyboard = 0;
+    keyboardTried = false;
+    keyHead = keyTail = 0;
+    memset(heldKeys, 0, sizeof(heldKeys));
+}
+
+// The character or key code an event gives (0: none).
+static uint8_t keyOf(solar_os_input_key_event_t *event)
+{
+    uint8_t key = event->key;
+    if (key == SOLAR_OS_KEY_LAYOUT_TEXT || key == SOLAR_OS_KEY_LAYOUT_TEXT_CAPS)
+    {
+        solar_os_input_text_t text = {0, 0};
+        if (ls.input->resolve_layout_key(event, &text) != 0 || text.codepoint == 0 || text.codepoint > 255)
+            return 0;
+        key = (uint8_t)text.codepoint;
+    }
+    return key;
+}
+
+// Everything the keyboard sent since the last call: into the ring (presses
+// and repeats) and the held keys.
+bool livescriptPollKeyboard()
+{
+    if (keyboard == 0)
+        return false;
+    solar_os_input_key_event_t event;
+    bool reset = false;
+    while (ls.input->keyboard_read(keyboard, &event, &reset) == 0)
+    {
+        if (reset)
+        {
+            memset(heldKeys, 0, sizeof(heldKeys));
+            keyHead = keyTail = 0;
+            continue;
+        }
+        if (event.action == SOLAR_OS_INPUT_KEY_RELEASE)
+        {
+            for (auto &held : heldKeys)
+                if (held.physical == event.physical_key)
+                    held = {};
+            continue;
+        }
+        const uint8_t key = keyOf(&event);
+        if (key == 0)
+            continue;
+        if ((event.modifiers & SOLAR_OS_INPUT_MOD_CTRL) != 0 && (key == 3 || key == 'c' || key == 'C'))
+            return true;
+        if (event.action == SOLAR_OS_INPUT_KEY_PRESS && event.physical_key != SOLAR_OS_INPUT_PHYSICAL_NONE)
+            for (auto &held : heldKeys)
+                if (held.physical == SOLAR_OS_INPUT_PHYSICAL_NONE)
+                {
+                    held = {event.physical_key, key};
+                    break;
+                }
+        const uint8_t next = (uint8_t)((keyHead + 1) % sizeof(keyRing));
+        if (next != keyTail)
+        {
+            keyRing[keyHead] = key;
+            keyHead = next;
+        }
+    }
+    return false;
+}
+
+// readKey(): the next key pressed (repeats included), 0 when none is waiting.
+static int scriptReadKey()
+{
+    openKeyboard();
+    livescriptStopIfRequested();
+    if (keyTail == keyHead)
+        return 0;
+    const uint8_t key = keyRing[keyTail];
+    keyTail = (uint8_t)((keyTail + 1) % sizeof(keyRing));
+    return key;
+}
+
+// keyHeld(c): 1 while the key giving c is down.
+static int scriptKeyHeld(int c)
+{
+    openKeyboard();
+    livescriptStopIfRequested();
+    for (const auto &held : heldKeys)
+        if (held.physical != SOLAR_OS_INPUT_PHYSICAL_NONE && held.key == c)
+            return 1;
+    return 0;
+}
+
+// pause(): forgets the keys waiting, then waits for a character key and
+// returns it.
+static int scriptPause()
+{
+    openKeyboard();
+    livescriptStopIfRequested();
+    if (keyboard == 0)
+        return 0;
+    keyTail = keyHead;
+    for (;;)
+    {
+        const int c = scriptReadKey();
+        if (c != 0 && c < 128)
+            return c;
+        ls.time->sleep_ms(10);
+    }
+}
+
 static void releaseScreen()
 {
     if (leasedPixels != NULL)
@@ -522,6 +761,7 @@ static void releaseScreen()
     direct = false;
     wireOrder = false;
     keepFrame = false;
+    swappedColors = false;
     forgetUnderText();
     if (surface != NULL)
         (void)ls.lease->gfx_release(lease);
@@ -585,7 +825,12 @@ static void bindAll()
     bindFunction((char *)"void", (char *)"enableDirectGraphicMode", NULL, (void *)scriptEnableDirectGraphicMode);
     bindFunction((char *)"void", (char *)"updateDisplay", NULL, (void *)scriptUpdateDisplay);
     bindFunction((char *)"void", (char *)"clear", NULL, (void *)scriptClear);
+    bindFunction((char *)"int", (char *)"readKey", NULL, (void *)scriptReadKey);
+    bindFunction((char *)"int", (char *)"keyHeld", (char *)"int", (void *)scriptKeyHeld);
+    bindFunction((char *)"int", (char *)"pause", NULL, (void *)scriptPause);
     bindFunction((char *)"void", (char *)"keepFrame", (char *)"int", (void *)scriptKeepFrame);
+    bindFunction((char *)"void", (char *)"swapColorBytes", (char *)"int", (void *)scriptSwapColorBytes);
+    bindFunction((char *)"int", (char *)"loadFile", (char *)"char*,uint8_t*,int", (void *)scriptLoadFile);
     bindFunction((char *)"void", (char *)"setPixelSize", (char *)"int", (void *)scriptSetPixelSize);
     bindFunction((char *)"void", (char *)"setPixelsize", (char *)"int", (void *)scriptSetPixelSize);
     bindFunction((char *)"uint16_t", (char *)"color565", (char *)"int,int,int", (void *)scriptColor565);
@@ -604,11 +849,10 @@ static void bindAll()
 // ---- files ----
 
 // The whole of a file, with a 0 after it; *size gets its length.
-static char *readFile(const char *name, uint32_t *size)
+static char *readFile(const char *name, uint32_t *size, char *path)
 {
-    char path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
     void *ctx = ls.storage->context;
-    if (ls.storage->resolve_path(ctx, name, path, sizeof(path)) != 0)
+    if (ls.storage->resolve_path(ctx, name, path, SOLAR_OS_NATIVE_STORAGE_PATH_MAX) != 0)
     {
         livescriptPrint("livescript: %s: no such path\n", name);
         return NULL;
@@ -625,18 +869,10 @@ static char *readFile(const char *name, uint32_t *size)
         livescriptPrint("livescript: %s: no memory for %u bytes\n", path, (unsigned)*size);
         return NULL;
     }
-    uint32_t done = 0;
-    while (done < *size)
+    if (!readContents(path, data, *size))
     {
-        size_t want = *size - done > SOLAR_OS_NATIVE_STORAGE_READ_MAX ? SOLAR_OS_NATIVE_STORAGE_READ_MAX : *size - done;
-        size_t got = 0;
-        if (ls.storage->read_file(ctx, path, done, data + done, want, &got) != 0 || got == 0)
-        {
-            livescriptPrint("livescript: %s: read failed at byte %u\n", path, (unsigned)done);
-            free(data);
-            return NULL;
-        }
-        done += (uint32_t)got;
+        free(data);
+        return NULL;
     }
     data[*size] = 0;
     return data;
@@ -653,15 +889,46 @@ static unsigned msSince(uint64_t t0) { return (unsigned)((ls.time->now_us() - t0
 
 // ---- the commands ----
 
-// livescript check FILE.sc
+// ---- the compile's progress ----
+//
+// As solarOSmatouch's asm: one terminal line rewritten in place while the
+// compiler works, "compiling tetris.sc...  48% optimizing" (the compiler's
+// setCompileProgress()); what follows starts below it.
+
+static const char *progressName = "";
+
+static void showProgress(int percent, const char *stage, void *)
+{
+    char line[96];
+    snprintf(line, sizeof(line), "\rcompiling %.56s... %3d%% %-10s", progressName, percent, stage);
+    livescriptProgressLine(line);
+}
+
+static void progressBegin(const char *name)
+{
+    const char *slash = strrchr(name, '/');
+    progressName = slash != NULL ? slash + 1 : name;
+    showProgress(0, "reading", NULL);
+    setCompileProgress(showProgress, NULL);
+}
+
+static void progressEnd()
+{
+    setCompileProgress(NULL, NULL);
+    livescriptProgressEnd();
+}
+
 static int check(const char *name)
 {
+    char path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
     uint32_t size;
-    char *text = readFile(name, &size);
+    char *text = readFile(name, &size, path);
     if (text == NULL)
         return 1;
     uint64_t t0 = ls.time->now_us();
+    progressBegin(name);
     bool ok = checkScript(text);
+    progressEnd();
     free(text);
     if (ok)
         livescriptPrint("%s: no errors (%u ms)\n", name, msSince(t0));
@@ -696,12 +963,15 @@ static int compile(const char *name, const char *out)
         return 1;
     }
     uint32_t size;
-    char *text = readFile(name, &size);
+    char sourcePath[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    char *text = readFile(name, &size, sourcePath);
     if (text == NULL)
         return 1;
     uint64_t t0 = ls.time->now_us();
     uint32_t binSize = 0;
+    progressBegin(name);
     uint8_t *bin = parseScriptToBinary(text, &binSize);
+    progressEnd();
     free(text);
     if (bin == NULL)
         return 1; // the compiler has said why
@@ -723,7 +993,7 @@ static int run(const char *name)
 {
     bool binary = endsWith(name, ".bin");
     uint32_t size;
-    char *data = readFile(name, &size);
+    char *data = readFile(name, &size, scriptPath);
     if (data == NULL)
         return 1;
     // scripts' code in PSRAM, run through its instruction alias (the code
@@ -731,7 +1001,11 @@ static int run(const char *name)
     setScriptCodeMemory(SCRIPT_CODE_PSRAM);
     uint64_t t0 = ls.time->now_us();
     (void)livescriptCodePublished(true);
+    if (!binary)
+        progressBegin(name);
     ScriptExecutable exec = binary ? createExecutableFromBuffer((const uint8_t *)data, size) : parseScript(data);
+    if (!binary)
+        progressEnd();
     free(data);
     if (!exec.isExeExists())
         return 1; // the compiler or the loader has said why
@@ -749,6 +1023,7 @@ static int run(const char *name)
     livescriptSetRunning(&exec.exe);
     bool completed = exec.execute("main");
     livescriptSetRunning(NULL);
+    closeKeyboard();
     releaseScreen();
     exec.free();
     return completed ? 0 : 1;
