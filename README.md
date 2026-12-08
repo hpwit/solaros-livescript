@@ -43,7 +43,8 @@ playground run hello-livescript
 | `livescript run FILE.bin` | Load a compiled script and call its `main()`. |
 | `livescript FILE.sc` or `livescript FILE.bin` | Run the given file. |
 
-The shell displays compile progress for `run FILE.sc`, `check`, and `compile`.
+The shell displays live compile progress for `run FILE.sc`, `check`, and
+`compile`. The progress line clears when compilation ends.
 
 Share `.sc` sources. Compiled `.bin` files contain Xtensa machine code and
 depend on the LiveScript runtime version that produced them. Playground

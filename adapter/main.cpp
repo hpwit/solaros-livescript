@@ -891,16 +891,28 @@ static unsigned msSince(uint64_t t0) { return (unsigned)((ls.time->now_us() - t0
 
 // ---- the compile's progress ----
 //
-// As solarOSmatouch's asm: one terminal line rewritten in place while the
-// compiler works, "compiling tetris.sc...  48% optimizing" (the compiler's
-// setCompileProgress()); what follows starts below it.
+// Reuse one terminal line for the compiler's progress and clear it before
+// printing the result or running the script.
 
 static const char *progressName = "";
+static uint64_t nextProgressUs = 0;
 
 static void showProgress(int percent, const char *stage, void *)
 {
-    char line[96];
-    snprintf(line, sizeof(line), "\rcompiling %.56s... %3d%% %-10s", progressName, percent, stage);
+    const uint64_t now = ls.time->now_us();
+    if (percent < 100 && now < nextProgressUs)
+        return;
+    nextProgressUs = now + 250000;
+    const int columns = livescriptProgressColumns();
+    if (columns < 4)
+        return;
+    char line[LIVESCRIPT_MAX_PROGRESS_COLUMNS + 2];
+    if (columns > 29)
+        snprintf(line, sizeof(line), "\rcompiling %.*s... %3d%% %-10.10s", columns - 29, progressName, percent, stage);
+    else if (columns > 5)
+        snprintf(line, sizeof(line), "\r%3d%% %-*.*s", percent, columns - 5, columns - 5, stage);
+    else
+        snprintf(line, sizeof(line), "\r%3d%%", percent);
     livescriptProgressLine(line);
 }
 
@@ -908,6 +920,7 @@ static void progressBegin(const char *name)
 {
     const char *slash = strrchr(name, '/');
     progressName = slash != NULL ? slash + 1 : name;
+    nextProgressUs = 0;
     showProgress(0, "reading", NULL);
     setCompileProgress(showProgress, NULL);
 }

@@ -45,8 +45,9 @@ void livescriptWrite(const char *text, size_t length);
 void livescriptCapture(bool on);
 bool livescriptDrain();
 void livescriptPrint(const char *format, ...) __attribute__((format(printf, 1, 2)));
-// A line rewritten in place ("\rcompiling..."): the next other output starts
-// below it; livescriptProgressEnd() ends it now.
+constexpr int LIVESCRIPT_MAX_PROGRESS_COLUMNS = 79;
+// Transient progress written in place and cleared before regular output.
+int livescriptProgressColumns();
 void livescriptProgressLine(const char *text);
 void livescriptProgressEnd();
 // Drain captured keys and report Ctrl+C to the script's cancellation check.

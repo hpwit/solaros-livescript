@@ -8,6 +8,7 @@
 // module does, so the ELF imports nothing but solar_os_native_host_v1() and
 // the few C functions the host exports (memcpy, strlen, setjmp...).
 #include "livescript.h"
+#include "solar_os_native_shell_io_abi.h"
 
 #include <setjmp.h>
 #include <stdarg.h>
@@ -27,6 +28,9 @@
 #include "xtensa/hal.h"
 
 LiveScriptHost ls;
+static const solar_os_native_shell_io_api_v1_t *shellIO;
+static solar_os_shell_io_t *shellChannel;
+static int progressColumns = LIVESCRIPT_MAX_PROGRESS_COLUMNS;
 
 #define HAS(table, field) \
     ((table) != NULL && (table)->struct_size >= offsetof(__typeof__(*(table)), field) + sizeof((table)->field) && (table)->field != NULL)
@@ -69,6 +73,16 @@ bool livescriptConnect()
     ls.fb = service<solar_os_native_framebuffer_api_v1_t>(SOLAR_OS_NATIVE_FRAMEBUFFER_SERVICE,
                                                          SOLAR_OS_NATIVE_FRAMEBUFFER_ABI,
                                                          THROUGH(solar_os_native_framebuffer_api_v1_t, set_pixel_size));
+    shellIO = service<solar_os_native_shell_io_api_v1_t>(SOLAR_OS_NATIVE_SHELL_IO_SERVICE,
+                                                         SOLAR_OS_NATIVE_SHELL_IO_ABI,
+                                                         THROUGH(solar_os_native_shell_io_api_v1_t, flush));
+    shellChannel = HAS(shellIO, current) ? shellIO->current() : NULL;
+    if (shellChannel != NULL && HAS(shellIO, cols))
+    {
+        const int cols = shellIO->cols(shellChannel);
+        if (cols > 1 && cols <= LIVESCRIPT_MAX_PROGRESS_COLUMNS)
+            progressColumns = cols - 1;
+    }
     const char *missing = ls.memory == NULL    ? "memory"
                           : ls.libc == NULL    ? "libc"
                           : ls.time == NULL    ? "time"
@@ -89,11 +103,21 @@ bool livescriptConnect()
 static char ring[8192];
 static volatile uint32_t ringHead = 0, ringTail = 0; // written, read
 static volatile bool ringOn = false;
+static uint32_t progressFlushPending = 0;
 
 void livescriptCapture(bool on) { ringOn = on; }
 
+static void flushShell()
+{
+    if (shellChannel != NULL && HAS(shellIO, flush))
+        (void)shellIO->flush(shellChannel);
+}
+
 bool livescriptDrain()
 {
+    // The display shell defers drawing while the command is running. Flush
+    // from its owning task after the worker's progress bytes reach it.
+    const bool flush = __atomic_exchange_n(&progressFlushPending, 0, __ATOMIC_ACQ_REL) != 0;
     bool any = false;
     while (ringTail != ringHead)
     {
@@ -104,38 +128,51 @@ bool livescriptDrain()
         ringTail = end % sizeof(ring);
         any = true;
     }
-    return any;
+    if (flush)
+        flushShell();
+    return any || flush;
 }
 
-// A progress line (livescriptProgressLine()) stays open until something else
-// is written: that starts on the next line.
-static bool progressOpen = false;
+static size_t progressLength = 0;
 
 static void writeOut(const char *text, size_t length);
 
+static void flushProgress()
+{
+    if (ringOn)
+        __atomic_store_n(&progressFlushPending, 1, __ATOMIC_RELEASE);
+    else
+        flushShell();
+}
+
 void livescriptWrite(const char *text, size_t length)
 {
-    if (progressOpen && length > 0)
-    {
-        progressOpen = false;
-        writeOut("\n", 1);
-    }
+    if (length > 0)
+        livescriptProgressEnd();
     writeOut(text, length);
 }
 
+int livescriptProgressColumns() { return progressColumns; }
+
 void livescriptProgressLine(const char *text)
 {
-    writeOut(text, strlen(text));
-    progressOpen = true;
+    const size_t length = strlen(text);
+    writeOut(text, length);
+    progressLength = length - 1; // the leading carriage return occupies no column
+    flushProgress();
 }
 
 void livescriptProgressEnd()
 {
-    if (progressOpen)
-    {
-        progressOpen = false;
-        writeOut("\n", 1);
-    }
+    if (progressLength == 0)
+        return;
+    char clear[LIVESCRIPT_MAX_PROGRESS_COLUMNS + 2];
+    clear[0] = '\r';
+    memset(clear + 1, ' ', progressLength);
+    clear[progressLength + 1] = '\r';
+    writeOut(clear, progressLength + 2);
+    progressLength = 0;
+    flushProgress();
 }
 
 static void writeOut(const char *text, size_t length)
