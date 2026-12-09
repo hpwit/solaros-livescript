@@ -211,6 +211,7 @@ static void scriptEnableDirectGraphicMode() { enableGraphics(true); }
 struct QueuedText
 {
     int x, y; // y: the baseline
+    int size; // textSize(): 1, the normal size
     uint32_t color;
     char text[48];
 };
@@ -219,6 +220,7 @@ static int textCount = 0;
 static solar_os_gfx_color_t textColor = 0;
 static uint16_t textColor565 = 0xFFFF; // the same, for the frame buffer
 static bool textColorSet = false;
+static int textSize = 1; // textSize(): each dot of the font n x n
 
 static void queueText(int x, int y, const char *text)
 {
@@ -227,6 +229,7 @@ static void queueText(int x, int y, const char *text)
     QueuedText *q = &texts[textCount++];
     q->x = x;
     q->y = y;
+    q->size = textSize;
     if (!textColorSet)
     {
         textColor = monochrome ? ls.gfx->gray(0) : ls.gfx->rgb(255, 255, 255);
@@ -256,10 +259,17 @@ static void scriptTextColor(int r, int g, int b)
     textColorSet = true;
 }
 
-// Text straight into the frame buffer: the 5x7 font at twice its size, 12
-// pixels a character, the baseline at y as with gfx.text.
-static void drawTextDirect(uint16_t *buffer, const QueuedText *t, int scale, bool swap)
+static void scriptTextSize(int n) { textSize = n < 1 ? 1 : n > 8 ? 8 : n; }
+
+// The 5x7 font's dot size: twice textSize() on the frame buffer (whose
+// screens are big), textSize() on a leased frame or with gfx.
+static int textScale(const QueuedText *t) { return (direct ? 2 : 1) * t->size; }
+
+// Text straight into the frame buffer: the 5x7 font, each dot scale x scale,
+// 6 dots a character, the baseline at y as with gfx.text.
+static void drawTextDirect(uint16_t *buffer, const QueuedText *t, bool swap)
 {
+    const int scale = textScale(t);
     int x = t->x;
     const int top = t->y - 7 * scale;
     const uint16_t color = swap ? __builtin_bswap16(t->color) : (uint16_t)t->color;
@@ -288,17 +298,31 @@ static void drawQueuedText()
         return;
     if (direct || leasedPixels != NULL)
     {
-        const int scale = direct ? 2 : 1;
         const bool swap = leasedPixels != NULL || swappedColors;
         for (int i = 0; i < textCount; i++)
-            drawTextDirect(display, &texts[i], scale, swap);
+            drawTextDirect(display, &texts[i], swap);
         textCount = 0;
         return;
     }
     for (int i = 0; i < textCount; i++)
     {
         ls.gfx->set_color(surface, texts[i].color);
-        ls.gfx->text(surface, texts[i].x, texts[i].y, texts[i].text);
+        if (texts[i].size == 1)
+        {
+            ls.gfx->text(surface, texts[i].x, texts[i].y, texts[i].text);
+            continue;
+        }
+        // bigger: the 5x7 font, a rectangle a dot
+        const int scale = texts[i].size, top = texts[i].y - 7 * scale;
+        int x = texts[i].x;
+        for (const char *c = texts[i].text; *c != 0; c++, x += 6 * scale)
+            for (int col = 0; col < 5; col++)
+            {
+                const uint8_t bits = font5x7[(uint8_t)*c * 5 + col];
+                for (int row = 0; row < 7; row++)
+                    if (bits & (1 << row))
+                        ls.gfx->fill_rect(surface, x + col * scale, top + row * scale, scale, scale);
+            }
     }
     textCount = 0;
 }
@@ -322,7 +346,7 @@ static void saveUnderText(UnderText *u, uint16_t *buffer)
 {
     size_t saved = 0;
     for (int i = 0; i < textCount; i++)
-        saved += strlen(texts[i].text) * 12 * 14;
+        saved += strlen(texts[i].text) * 6 * textScale(&texts[i]) * 7 * textScale(&texts[i]);
     u->pixels = saved != 0 ? (uint16_t *)malloc(saved * sizeof(uint16_t)) : NULL;
     if (u->pixels == NULL)
         return;
@@ -332,8 +356,9 @@ static void saveUnderText(UnderText *u, uint16_t *buffer)
     for (int i = 0; i < textCount; i++)
     {
         u->where[i] = texts[i];
-        const int w = (int)strlen(texts[i].text) * 12, top = texts[i].y - 14;
-        for (int y = top; y < top + 14; y++)
+        const int k = textScale(&texts[i]);
+        const int w = (int)strlen(texts[i].text) * 6 * k, top = texts[i].y - 7 * k;
+        for (int y = top; y < top + 7 * k; y++)
             for (int x = texts[i].x; x < texts[i].x + w; x++)
                 *p++ = x >= 0 && y >= 0 && x < (int)width && y < (int)height ? buffer[(size_t)y * stride + x] : 0;
     }
@@ -346,8 +371,9 @@ static void restoreUnderText(UnderText *u, uint16_t *into)
     const uint16_t *p = u->pixels;
     for (int i = 0; i < u->count; i++)
     {
-        const int w = (int)strlen(u->where[i].text) * 12, top = u->where[i].y - 14;
-        for (int y = top; y < top + 14; y++)
+        const int k = textScale(&u->where[i]);
+        const int w = (int)strlen(u->where[i].text) * 6 * k, top = u->where[i].y - 7 * k;
+        for (int y = top; y < top + 7 * k; y++)
             for (int x = u->where[i].x; x < u->where[i].x + w; x++, p++)
                 if (x >= 0 && y >= 0 && x < (int)width && y < (int)height)
                     into[(size_t)y * stride + x] = *p;
@@ -1055,6 +1081,7 @@ static void releaseScreen()
     width = height = stride = monochrome = 0;
     textCount = 0;
     textColorSet = false;
+    textSize = 1;
 }
 
 // ---- time, chance ----
@@ -1117,6 +1144,7 @@ static void bindAll()
     bindFunction((char *)"void", (char *)"drawText", (char *)"int,int,char*", (void *)scriptDrawText);
     bindFunction((char *)"void", (char *)"drawNumber", (char *)"int,int,int", (void *)scriptDrawNumber);
     bindFunction((char *)"void", (char *)"textColor", (char *)"int,int,int", (void *)scriptTextColor);
+    bindFunction((char *)"void", (char *)"textSize", (char *)"int", (void *)scriptTextSize);
     // a pointer, read again at each use: enableGraphicMode() sets it
     bindVariable((char *)"uint16_t *", (char *)"display", NULL, (void *)&display);
     bindVariable((char *)"uint32_t", (char *)"width", NULL, (void *)&width);

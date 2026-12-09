@@ -80,6 +80,7 @@ resolutions, Game Boy cartridges and maths functions for solarOSmatouch's games.
 | `void setPixelSize(int n)` (or `setPixelsize`) | with the optional framebuffer service: each pixel shown as n x n (1..5), `width` and `height` divided by n, `stride` unchanged |
 | `void drawText(int x, int y, char *text)`, `void drawNumber(int x, int y, int n)` | text over the frame at the next `updateDisplay()` (y: the baseline) |
 | `void textColor(int r, int g, int b)` | their colour |
+| `void textSize(int n)` | their size: each dot of the 5x7 font n x n (1..8); 1, the default, is SolarOS's own font with gfx |
 | `uint32_t monochrome` | 1 on a black-and-white display |
 | `int readKey()` | next key press or repeat, 0 when none is queued. Returns a character or key code, including 128–131 for Up, Down, Left, and Right, 27 for Escape, and 10 for Enter |
 | `int keyHeld(int c)` | 1 while a key that produced `c` is held |
@@ -141,6 +142,9 @@ Both games use a keyboard for controls.
 | [gt32.sc](examples/gt32.sc) | the compiler's CitySandbox port. Keep [gt32.wad](examples/gt32.wad) next to the script. Use the arrows or Q/D/Z/S to move, Enter or E to select, Space to brake, and Escape for the title screen |
 | [driftwing.sc](examples/driftwing.sc), [gameboy.sc](examples/gameboy.sc), [ironforge.sc](examples/ironforge.sc), [lumenfall.sc](examples/lumenfall.sc), [mazechase.sc](examples/mazechase.sc), [neonracer.sc](examples/neonracer.sc), [prismbreak.sc](examples/prismbreak.sc), [valmora.sc](examples/valmora.sc), [valmoralow.sc](examples/valmoralow.sc), [vault13h.sc](examples/vault13h.sc), [wickwire.sc](examples/wickwire.sc), [wickwirelow.sc](examples/wickwirelow.sc) | solarOSmatouch's games, copied by `tools/make_games.py`. Keep each WAD next to its script. They draw for an 800x480 panel with the framebuffer service |
 | [hello.sc](examples/hello.sc), [blink.sc](examples/blink.sc) | text only, from any shell |
+| [terminal.sc](examples/terminal.sc) | writing on the terminal: `printf()`, `printfln()`, a table of numbers, a timing |
+| [textcolors.sc](examples/textcolors.sc) | text on the screen in colours and four sizes (`textColor()`, `textSize()`) over a moving rainbow. Any key ends it |
+| [keyboard.sc](examples/keyboard.sc) | the keyboard: `keyHeld()` moves a square with the arrows or Z/Q/S/D, `readKey()` writes what you type. Escape ends it |
 
 See the [language reference](https://github.com/hpwit/new-parser#readme) and
 [shader guide](https://github.com/hpwit/new-parser/blob/main/docs/shaders.md)
