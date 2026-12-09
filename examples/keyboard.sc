@@ -73,8 +73,16 @@ int main()
       textColor(200, 200, 200);
       drawText(4, 14, "arrows: move  letters: type  Esc: quit");
       textSize(2);
-      textColor(255, 255, 0);
-      drawText(4, height - 10, typed);
+      if (count == 0)
+      {
+         textColor(120, 120, 120);
+         drawText(4, height - 10, "type something...");
+      }
+      else
+      {
+         textColor(255, 255, 0);
+         drawText(4, height - 10, typed);
+      }
       updateDisplay();
    }
 }

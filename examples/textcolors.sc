@@ -18,7 +18,7 @@ int main()
       // a background that moves: a rainbow, a band of colour a row
       for (int y = 0; y < height; y++)
       {
-         uint16_t c = hsv2(y + frame, 255, 60);
+         uint16_t c = hsv2(y + frame, 255, 150);
          for (int x = 0; x < width; x++)
          {
             display[y * stride + x] = c;

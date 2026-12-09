@@ -146,6 +146,10 @@ Both games use a keyboard for controls.
 | [textcolors.sc](examples/textcolors.sc) | text on the screen in colours and four sizes (`textColor()`, `textSize()`) over a moving rainbow. Any key ends it |
 | [keyboard.sc](examples/keyboard.sc) | the keyboard: `keyHeld()` moves a square with the arrows or Z/Q/S/D, `readKey()` writes what you type. Escape ends it |
 
+The three simple examples in QEMU's colour board (480x320): the terminal, text in colours and sizes, the keyboard's start screen.
+
+<img src="docs/images/terminal.png" width="300"> <img src="docs/images/textcolors.png" width="300"> <img src="docs/images/keyboard.png" width="300">
+
 See the [language reference](https://github.com/hpwit/new-parser#readme) and
 [shader guide](https://github.com/hpwit/new-parser/blob/main/docs/shaders.md)
 for ESPLiveScript 2 syntax and shader intrinsics.
