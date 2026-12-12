@@ -28,7 +28,7 @@
 #include "compile_progress.h"
 #include "script_executable.h"
 
-#define LIVESCRIPT_VERSION "0.8.0"
+#define LIVESCRIPT_VERSION "0.9.0"
 // The worker's stack, from the thread service (internal RAM, one block):
 // 16 KB, its largest, or less when internal RAM is short (Wi-Fi on a board
 // with a large panel). The compiler needs about 9 KB for ballshader.sc;

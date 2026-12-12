@@ -63,6 +63,10 @@ Scripts can call the compiler's built-ins (`printf`, `printfln`, `alloc`,
 bindings below. LiveScript 0.7.0 adds keyboard input, file reads, and
 RGB565 byte-order control. LiveScript 0.8.0 adds script arguments, WAD files,
 resolutions, Game Boy cartridges and maths functions for solarOSmatouch's games.
+LiveScript 0.9.0 adds `textSize()` and three simple examples, and uses
+ESPLiveScript 2.5.0: the compiler is 18% faster on the board for the same
+machine code, takes C escapes in strings, and stops with an error where it
+used to give wrong code.
 
 | | |
 |---|---|
