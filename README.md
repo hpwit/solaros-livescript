@@ -40,7 +40,7 @@ playground run hello-livescript
 | `livescript check FILE.sc` | Compile for diagnostics without running the script. |
 | `livescript compile FILE.sc` | Save the compiled script as `FILE.bin` next to the source. |
 | `livescript compile FILE.sc -o OUT.bin` | Save the compiled script to another path. |
-| `livescript run FILE.bin` | Load a compiled script and call its `main()`. |
+| `livescript run FILE.bin [ARGS]` | Load a compiled script and call its `main()` with the same argument bindings as for source. |
 | `livescript FILE.sc` or `livescript FILE.bin` | Run the given file. |
 
 The shell displays live compile progress for `run FILE.sc`, `check`, and
@@ -53,8 +53,9 @@ entries use `.sc` files. Arguments after the script name reach it through
 
 Ctrl+C stops a script the next time it calls a cancellation-aware function
 such as `delay()`, `millis()`, `micros()`, `printf()` or `updateDisplay()`.
-Include one of these calls in long-running loops. Graphical scripts borrow the
-primary display while running. SolarOS redraws the terminal when they exit.
+Include one of these calls in long-running loops. Graphical scripts draw on
+their display session. A direct run from a port shell borrows the primary
+display. SolarOS redraws the terminal when the script exits.
 
 ## What a script can call
 
@@ -79,35 +80,42 @@ used to give wrong code.
 | `uint16_t color565(int r, int g, int b)` | a pixel's colour |
 | `uint16_t hsv2(int h, int s, int v)` | a pixel's colour from hue, saturation, value (FastLED's rainbow) |
 | `void updateDisplay()` | show the frame |
+| `void presentCanvas(uint16_t *pixels, int w, int h, int fit)` | since 0.8.1, show a separate packed RGB565 canvas in display byte order after `enableDirectGraphicMode()`. Centers it with black margins and preserves its aspect ratio. Use `fit = 1` to fill the available area or `fit = 0` for native size when it fits |
 | `void clear()` | the frame to black |
 | `void keepFrame(int on)` | with the optional framebuffer service: 1, the next frame starts as a copy of the screen (for a script that only redraws what moved); 0, the default, a plain swap |
-| `void setPixelSize(int n)` (or `setPixelsize`) | with the optional framebuffer service: each pixel shown as n x n (1..5), `width` and `height` divided by n, `stride` unchanged |
+| `void setPixelSize(int n)` | with the optional framebuffer service: each pixel shown as n x n (1..5), `width` and `height` divided by n, `stride` unchanged |
 | `void drawText(int x, int y, char *text)`, `void drawNumber(int x, int y, int n)` | text over the frame at the next `updateDisplay()` (y: the baseline) |
 | `void textColor(int r, int g, int b)` | their colour |
 | `void textSize(int n)` | their size: each dot of the 5x7 font n x n (1..8); 1, the default, is SolarOS's own font with gfx |
 | `uint32_t monochrome` | 1 on a black-and-white display |
 | `int readKey()` | next key press or repeat, 0 when none is queued. Returns a character or key code, including 128–131 for Up, Down, Left, and Right, 27 for Escape, and 10 for Enter |
 | `int keyHeld(int c)` | 1 while a key that produced `c` is held |
+| `void usePhysicalKeys()` | since 0.8.2, call before reading input to use unshifted US QWERTY key positions for printable game controls. Sources without a keyboard usage code fall back to their usual key code, with ASCII letters folded to lowercase |
 | `int pause()` | discard queued keys and wait for an ASCII key. Returns 0 if keyboard capture is unavailable |
 | `void swapColorBytes(int on)` | 1 makes `color565()` and `hsv2()` return high-byte-first pixels. It also selects high-byte-first pixels for `enableGraphicMode()`. Set 0 to restore the defaults |
 | `int loadFile(char *name, uint8_t *buffer, int max)` | read up to `max` bytes into `buffer`. A bare filename resolves next to the running `.sc` or `.bin`. Returns the number of bytes read or -1 on error |
 | `int argc`, `int arg(int i)`, `float argf(int i)`, `char *argstr(int i)` | the script's arguments, as in `livescript run game.sc 1` |
-| `uint8_t *wad`, `int wadLoaded`, `int wadFind(char *name)`, `int wadSprite(char *prefix, int frame, int angle)` | the WAD next to the script (`game.sc` loads `game.wad`) before `main()`. `wadFind()` returns where a lump starts in `wad[]`, or -1 |
+| `uint8_t *wad`, `int wadLoaded`, `int wadFind(char *name)`, `int wadSprite(char *prefix, int frame, int angle)` | load the PWAD or IWAD next to the script before `main()`. `game.sc`, `game.bin`, and, since 0.8.1, Playground's cached `game.sc.playground.bin` load `game.wad`. `wadFind()` returns where a lump starts in `wad[]`, or -1 |
 | `void setResolution(r)` with `M800x480`, `M400x240`, `M266x160`, `M200x120`, `M160x96` or `W400x240` | solarOSmatouch's resolutions: a pixel size, or 400x240 centred on the panel at one panel pixel each |
 | `int romCount()`, `int romNameChar(int i, int j)`, `int romLoad(int i)`, `uint8_t *rom` | the `.gb` files in the script's directory, `/flash` and `/sdcard`, for the Game Boy emulator |
 | `float sin(float)`, `atan2(float, float)`, `hypot(float, float)`, `log(float)`, `uint8_t sin8(uint8_t)` | maths |
 
-`setPixelsize()` (solarOSmatouch's spelling) and `setResolution()` stop the
-script with a message when the screen is smaller than the 800x480 panel gives
-at that size. The solarOSmatouch games would otherwise draw past the frame.
+`setPixelsize()` and `setResolution()` require the optional MaTouch 800×480
+framebuffer with an 800-pixel stride. The runtime stops the script with a
+message if that framebuffer is unavailable.
 
 Call `swapColorBytes(1)` before `enableGraphicMode()` to let LiveScript
 select a compatible display path.
 
-The first keyboard call tries to capture a ready input source, preferring
-keyboards and sources with more key events. LiveScript releases that source
-when the script ends. Captured keys reach the script without desktop shortcuts,
-and Ctrl+C stops the script.
+In a SolarOS display session with foreground LiveScript support, keyboard,
+navigation, and other key sources share the session's input queue. The app-exit
+key and Ctrl+C stop the script. When run directly from a port shell or on older
+firmware, the first keyboard call tries to capture a ready input source and
+releases it when the script ends.
+
+With `usePhysicalKeys()`, the W/A/S/D positions give the same codes on
+QWERTY and AZERTY keyboards. Arrow keys keep their usual codes. This mode
+applies only to the running script.
 
 With `enableGraphicMode()`, the frame goes through the lease's drawing surface
 (`gfx.blit_raster`, `gfx.text`, `gfx.present`), which SolarOS converts for
@@ -132,7 +140,7 @@ With `enableGraphicMode()` and the optional `framebuffer` service,
 buffers at the next vertical blank. `keepFrame(1)` copies the displayed
 pixels to the next buffer. See [host hooks](docs/host-hooks.md).
 
-The examples run from any shell. Graphical examples use the primary display.
+The examples run from any shell. Graphical examples need a display.
 Tetris and GT 32 use a 400×240 logical canvas that fits the current display.
 Both games use a keyboard for controls.
 

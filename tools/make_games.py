@@ -7,6 +7,7 @@ setResolution(W400x240), the Game Boy's rom functions, sin/atan2/hypot), so
 the scripts are the same but for these:
 - asm's frame buffer keeps RGB565 with its two bytes swapped, as the games
   draw it: main() starts with swapColorBytes(1);
+- clearing a window uses clear(), limited to its drawable area;
 - main()'s parameters, if it has some, are arg(0), arg(1)... (asm passes
   them both ways);
 - the comments say `livescript run` where they said `asm run`.
@@ -42,6 +43,18 @@ NOTE = ("// livescript: solarOSmatouch's examples/asm/%s.sc, copied by\n"
 def port(src_dir, out_dir, name):
     src = open(os.path.join(src_dir, name + ".sc")).read()
     out = re.sub(r"\basm run\b", "livescript run", src)
+    out = out.replace(
+        "   uint16_t black = col(0, 0, 0);\n"
+        "   for (int k = 0; k < 2; k++)\n"
+        "   {\n"
+        "      for (int i = 0; i < 480 * stride; i++)\n"
+        "         display[i] = black;\n",
+        "   for (int k = 0; k < 2; k++)\n"
+        "   {\n"
+        "      clear();\n",
+    )
+    out = out.replace("// the whole 800x480 frame black, in both buffers",
+                      "// the active picture black, in both buffers")
     # asm passes the command's parameters to main(int a, ...) too: here
     # they are arg(0), arg(1)...
     m = re.search(r"\n(int|void) main\(([^)]*)\)\s*\{\n", out)

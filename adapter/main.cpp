@@ -52,6 +52,7 @@ static const uint32_t workerStacks[] = {16384, 14336, 12288};
 // frame presenter. updateDisplay() queues the buffer and returns the next one.
 
 static solar_os_native_handle_t lease = 0;
+static bool consoleGraphics = false;
 static solar_os_gfx_t *surface = NULL;
 static uint16_t *frame = NULL;
 static uint16_t *display = NULL; // what the script sees as `uint16_t *display`
@@ -65,6 +66,7 @@ static uint32_t width = 0, height = 0, stride = 0;
 static uint32_t monochrome = 0;
 static uint8_t *rgb888 = NULL;
 static bool direct = false; // drawing into the panel's frame buffer (ls.fb)
+static bool maTouchFramebuffer = false;
 static uint8_t *leasedPixels = NULL; // writable buffer from the RGB565 presenter
 static bool wireOrder = false; // RGB565 byte order requested by enableDirectGraphicMode()
 static uint32_t leasedSubmissions = 0;
@@ -130,19 +132,30 @@ static int openLeasedFrames(uint16_t w, uint16_t h)
     return result;
 }
 
+static bool foregroundTarget(char *name, size_t capacity)
+{
+    solar_os_gfx_t *sessionSurface = NULL;
+    consoleGraphics = ls.foreground->console_gfx_acquire(&sessionSurface) == 0;
+    return consoleGraphics && sessionSurface != NULL &&
+        ls.gfx->display_target_name(sessionSurface, name, capacity);
+}
+
 static void enableGraphics(bool leasedFrames)
 {
     if (surface != NULL || leasedPixels != NULL)
         return;
     const char *why = NULL;
     char busy[32] = "";
+    char target[32] = "display0";
     uint16_t w = 0, h = 0;
     uint32_t fbWidth = 0, fbHeight = 0, fbStride = 0;
     const uint32_t policy = SOLAR_OS_NATIVE_DISPLAY_LEASE_BLOCK_TERMINAL |
         (leasedFrames ? SOLAR_OS_NATIVE_DISPLAY_LEASE_LOCK_ORIENTATION : 0U);
     if (ls.lease == NULL || ls.gfx == NULL)
         why = "this firmware has no screen for commands (display.lease, gfx)";
-    else if (ls.lease->open("display0", "livescript", true, &lease, busy, sizeof(busy)) != 0)
+    else if (ls.foreground != NULL && !foregroundTarget(target, sizeof(target)))
+        why = "the session display is unavailable";
+    else if (ls.lease->open(target, "livescript", true, &lease, busy, sizeof(busy)) != 0)
     {
         lease = 0;
         why = busy[0] ? "the screen is busy" : "this board has no screen";
@@ -188,6 +201,7 @@ static void enableGraphics(bool leasedFrames)
         width = fbWidth;
         height = fbHeight;
         stride = fbStride;
+        maTouchFramebuffer = width == 800 && height == 480 && stride == 800;
         display = ls.fb->back();
         monochrome = 0;
         if (swappedColors) // swapColorBytes(1) came first
@@ -464,22 +478,71 @@ static void scriptUpdateDisplay()
     ls.gfx->present(surface);
 }
 
+// Present a script's own packed RGB565 canvas, preserving its aspect ratio.
+static void scriptPresentCanvas(const uint16_t *pixels, int canvasWidth, int canvasHeight, int fit)
+{
+    livescriptStopIfRequested();
+    if (display == NULL || pixels == NULL || canvasWidth <= 0 || canvasWidth > UINT16_MAX ||
+        canvasHeight <= 0 || canvasHeight > UINT16_MAX)
+        return;
+
+    const uint32_t srcWidth = canvasWidth, srcHeight = canvasHeight;
+    uint32_t viewWidth = srcWidth, viewHeight = srcHeight;
+    if (fit || srcWidth > width || srcHeight > height)
+    {
+        viewWidth = width;
+        viewHeight = width * srcHeight / srcWidth;
+        if (viewHeight > height)
+        {
+            viewHeight = height;
+            viewWidth = height * srcWidth / srcHeight;
+        }
+        if (viewWidth == 0)
+            viewWidth = 1;
+        if (viewHeight == 0)
+            viewHeight = 1;
+    }
+    const uint32_t left = (width - viewWidth) / 2, top = (height - viewHeight) / 2;
+    for (uint32_t y = 0; y < height; y++)
+    {
+        uint16_t *row = display + y * stride;
+        if (y < top || y >= top + viewHeight)
+        {
+            memset(row, 0, width * sizeof(*row));
+            continue;
+        }
+        const uint16_t *src = pixels + ((y - top) * srcHeight / viewHeight) * srcWidth;
+        uint16_t *dst = row + left;
+        memset(row, 0, left * sizeof(*row));
+        if (viewWidth == srcWidth)
+            memcpy(dst, src, viewWidth * sizeof(*dst));
+        else
+            for (uint32_t x = 0; x < viewWidth; x++)
+                dst[x] = src[x * srcWidth / viewWidth];
+        memset(dst + viewWidth, 0, (width - left - viewWidth) * sizeof(*dst));
+    }
+    scriptUpdateDisplay();
+}
+
 static void scriptKeepFrame(int on) { keepFrame = on != 0; }
 
 // setPixelSize(n): each pixel shown as n x n pixels of the panel (1..5), the
 // picture smaller by as much: width and height change, stride does not.
 // Only with the panel's frame buffer; elsewhere nothing changes.
-static void scriptSetPixelSize(int size)
+static bool setFramebufferPixelSize(int size)
 {
     uint32_t w = 0, h = 0;
     if (!direct || size < 1 || ls.fb->set_pixel_size((uint32_t)size, &w, &h) != 0)
-        return;
+        return false;
     width = w;
     height = h;
     frameOrigin = 0;
     display = ls.fb->back();
     forgetUnderText(); // both buffers were cleared
+    return true;
 }
+
+static void scriptSetPixelSize(int size) { (void)setFramebufferPixelSize(size); }
 
 static char scriptPath[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
 
@@ -561,7 +624,7 @@ static char *scriptArgstr(int i)
 
 // The whole of a file into a new block (at least `least` bytes), or NULL;
 // `quiet`: nothing said when there is no such file.
-static uint8_t *loadWhole(const char *path, uint32_t *size, uint32_t least, bool quiet)
+static uint8_t *loadWhole(const char *path, uint32_t *size, uint32_t least, uint32_t limit, bool quiet)
 {
     char resolved[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
     void *ctx = ls.storage->context;
@@ -573,25 +636,21 @@ static uint8_t *loadWhole(const char *path, uint32_t *size, uint32_t least, bool
             livescriptPrint("livescript: %s: no such file\n", path);
         return NULL;
     }
+    if (n > limit)
+        return NULL;
     uint8_t *data = (uint8_t *)malloc(n > least ? n : least);
     if (data == NULL)
     {
         livescriptPrint("livescript: %s: no memory for its %u bytes\n", path, (unsigned)n);
         return NULL;
     }
-    uint32_t done = 0;
-    while (done < n)
+    if (!readContents(resolved, data, n))
     {
-        size_t part = n - done > SOLAR_OS_NATIVE_STORAGE_READ_MAX ? SOLAR_OS_NATIVE_STORAGE_READ_MAX : n - done;
-        size_t got = 0;
-        if (ls.storage->read_file(ctx, resolved, done, data + done, part, &got) != 0 || got == 0)
-        {
-            livescriptPrint("livescript: %s: cannot read it\n", path);
-            free(data);
-            return NULL;
-        }
-        done += (uint32_t)got;
+        free(data);
+        return NULL;
     }
+    if (n < least)
+        memset(data + n, 0, least - n);
     *size = n;
     return data;
 }
@@ -603,18 +662,54 @@ static uint8_t *loadWhole(const char *path, uint32_t *size, uint32_t least, bool
 // directory: offset, size, an 8-character name each.
 static uint8_t *wad = NULL;
 static int wadLoaded = 0;
+static uint32_t wadEntries = 0, wadDirectory = 0;
+
+static uint32_t wadValue(const uint8_t *field)
+{
+    uint32_t value;
+    memcpy(&value, field, sizeof(value));
+    return value;
+}
+
+static bool validWad(const uint8_t *data, uint32_t size)
+{
+    if (size < 12 || (memcmp(data, "PWAD", 4) != 0 && memcmp(data, "IWAD", 4) != 0))
+        return false;
+    const uint32_t entries = wadValue(data + 4), directory = wadValue(data + 8);
+    if (directory < 12 || directory > size || entries > (size - directory) / 16)
+        return false;
+    for (uint32_t i = 0; i < entries; i++)
+    {
+        const uint8_t *entry = data + directory + 16 * i;
+        const uint32_t offset = wadValue(entry), length = wadValue(entry + 4);
+        if (offset > size || offset > INT32_MAX || length > size - offset)
+            return false;
+    }
+    wadEntries = entries;
+    wadDirectory = directory;
+    return true;
+}
 
 static void loadWad(const char *script)
 {
     char path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    // Playground runs the cached game.sc.playground.bin beside game.sc.
+    static const char cacheSuffix[] = ".sc.playground.bin";
+    const size_t scriptLength = strlen(script);
     const char *dot = strrchr(script, '.');
-    int stem = dot != NULL && strchr(dot, '/') == NULL ? (int)(dot - script) : (int)strlen(script);
-    snprintf(path, sizeof(path), "%.*s.wad", stem, script);
+    if (scriptLength >= sizeof(cacheSuffix) - 1 &&
+        strcmp(script + scriptLength - (sizeof(cacheSuffix) - 1), cacheSuffix) == 0)
+        dot = script + scriptLength - (sizeof(cacheSuffix) - 1);
+    const int stem = dot != NULL && strchr(dot, '/') == NULL ? (int)(dot - script) : (int)scriptLength;
+    if (snprintf(path, sizeof(path), "%.*s.wad", stem, script) >= (int)sizeof(path))
+        return;
     uint32_t size = 0;
-    wad = loadWhole(path, &size, 12, true);
-    if (wad != NULL && (size < 12 || memcmp(wad + 1, "WAD", 3) != 0))
+    wad = loadWhole(path, &size, 0, UINT32_MAX, true);
+    if (wad != NULL && !validWad(wad, size))
     {
-        livescriptPrint("livescript: %s: not a WAD, ignored\n", path);
+        // GT 32 reads its CitySandbox WAD via loadFile().
+        if (size < 4 || memcmp(wad, "CWAD", 4) != 0)
+            livescriptPrint("livescript: %s: invalid WAD, ignored\n", path);
         free(wad);
         wad = NULL;
     }
@@ -625,18 +720,11 @@ static int scriptWadFind(const char *name)
 {
     if (wad == NULL || name == NULL)
         return -1;
-    int32_t n, dir;
-    memcpy(&n, wad + 4, 4);
-    memcpy(&dir, wad + 8, 4);
-    for (int i = 0; i < n; i++)
+    for (uint32_t i = 0; i < wadEntries; i++)
     {
-        const uint8_t *e = wad + dir + 16 * i;
-        if (strncmp((const char *)e + 8, name, 8) == 0)
-        {
-            int32_t pos;
-            memcpy(&pos, e, 4);
-            return pos;
-        }
+        const uint8_t *entry = wad + wadDirectory + 16 * i;
+        if (strncmp((const char *)entry + 8, name, 8) == 0)
+            return (int)wadValue(entry);
     }
     return -1;
 }
@@ -726,12 +814,7 @@ static int scriptRomLoad(int i)
         return 0;
     uint32_t size = 0;
     // 32 KB at least: the emulator reads the first two banks
-    rom = loadWhole(romPaths[i], &size, 32768, false);
-    if (rom != NULL && size > 4u * 1024u * 1024u)
-    {
-        free(rom);
-        rom = NULL;
-    }
+    rom = loadWhole(romPaths[i], &size, 32768, 4u * 1024u * 1024u, false);
     return rom != NULL ? (int)size : 0;
 }
 
@@ -740,6 +823,7 @@ static void releaseAsmNames()
     free(wad);
     wad = NULL;
     wadLoaded = 0;
+    wadEntries = wadDirectory = 0;
     free(rom);
     rom = NULL;
     free(romPaths);
@@ -755,26 +839,26 @@ static void releaseAsmNames()
 static int resolutionValues[] = {1, 2, 3, 4, 5, 7};
 static const char *const resolutionNames[] = {"M800x480", "M400x240", "M266x160", "M200x120", "M160x96", "W400x240"};
 
-// asm's games draw what the MaTouch's 800 x 480 panel gives them at that
-// pixel size: on a smaller screen (or one without the panel's frame buffer
-// that is smaller), they would write past the frame. Stopped instead.
-static void needScreen(uint32_t w, uint32_t h)
+// Some MaTouch scripts use a fixed stride of 800 or address all 480 rows
+// even at a reduced pixel size.
+static bool requireMaTouchFramebuffer()
 {
-    if (width >= w && height >= h)
-        return;
-    livescriptPrint("livescript: this script needs %u x %u pixels, the screen gives %u x %u\n", (unsigned)w,
-                    (unsigned)h, (unsigned)width, (unsigned)height);
-    releaseScreen();
+    if (maTouchFramebuffer)
+        return true;
+    livescriptPrint("livescript: this script needs the MaTouch 800 x 480 framebuffer\n");
     livescriptAbort();
+    return false;
 }
 
 // setPixelsize(n), asm's spelling: setPixelSize(n), and the 800 / n x 480 / n
 // picture asm gives there
 static void scriptAsmSetPixelSize(int size)
 {
-    scriptSetPixelSize(size);
-    if (size >= 1 && size <= 5)
-        needScreen(800 / size, 480 / size);
+    if (requireMaTouchFramebuffer() && !setFramebufferPixelSize(size))
+    {
+        livescriptPrint("livescript: cannot set MaTouch pixel size %d\n", size);
+        livescriptAbort();
+    }
 }
 
 static void scriptSetResolution(int r)
@@ -784,10 +868,14 @@ static void scriptSetResolution(int r)
         scriptAsmSetPixelSize(r);
         return;
     }
-    scriptSetPixelSize(1);
-    needScreen(400, 240);
-    if (!direct)
+    if (!requireMaTouchFramebuffer())
         return;
+    if (!setFramebufferPixelSize(1) || width != 800 || height != 480)
+    {
+        livescriptPrint("livescript: cannot open the MaTouch 400 x 240 window\n");
+        livescriptAbort();
+        return;
+    }
     frameOrigin = ((height - 240) / 2) * stride + (width - 400) / 2;
     width = 400;
     height = 240;
@@ -882,19 +970,19 @@ static uint16_t scriptHsv2(int hue, int sat, int val)
 // ---- the keyboard ----
 //
 // readKey(), keyHeld() and pause(), as solarOSmatouch's asm has them: the
-// first call takes the keyboard (input.keyboard_open, without the desktop's
-// shortcuts, so that the arrows and Tab reach the script) until the script
-// ends. A key is its character (the layout in force) or a SolarOS key code:
-// arrows 128..131 (up, down, left, right), Escape 27, Enter 10. Ctrl+C still
-// stops the script.
+// Display sessions receive the normal SolarOS key queue. A standalone command
+// can capture one keyboard on its first input call. Both paths use the active
+// layout by default and pass SolarOS key codes for navigation and control keys.
 
 static solar_os_native_handle_t keyboard = 0;
 static bool keyboardTried = false;
+static bool physicalKeys = false;
 static uint8_t keyRing[64];
 static uint8_t keyHead = 0, keyTail = 0;
 struct HeldKey
 {
     uint16_t physical;
+    solar_os_input_source_t source;
     uint8_t key;
 };
 static HeldKey heldKeys[SOLAR_OS_INPUT_MAX_PRESSED_KEYS];
@@ -903,7 +991,7 @@ static HeldKey heldKeys[SOLAR_OS_INPUT_MAX_PRESSED_KEYS];
 // dedicated power key to SolarOS.
 static void openKeyboard()
 {
-    if (keyboardTried)
+    if (ls.foreground != NULL || keyboardTried)
         return;
     keyboardTried = true;
     keyboard = 0;
@@ -939,59 +1027,112 @@ static void closeKeyboard()
         (void)ls.input->keyboard_close(keyboard);
     keyboard = 0;
     keyboardTried = false;
+    physicalKeys = false;
     keyHead = keyTail = 0;
     memset(heldKeys, 0, sizeof(heldKeys));
 }
 
-// The character or key code an event gives (0: none).
-static uint8_t keyOf(solar_os_input_key_event_t *event)
+static void scriptUsePhysicalKeys()
 {
-    uint8_t key = event->key;
+    physicalKeys = true;
+}
+
+// The character or key code an event gives (0: none).
+static uint8_t keyOf(solar_os_input_key_event_t event)
+{
+    if (physicalKeys && ls.input != NULL && event.usage != SOLAR_OS_INPUT_USAGE_NONE)
+    {
+        // Resolve the canonical HID position in the unshifted US layout.
+        // Navigation keys and other non-printable keys use their original code.
+        solar_os_input_key_event_t position = event;
+        position.key = SOLAR_OS_KEY_LAYOUT_TEXT;
+        position.layout_tag = SOLAR_OS_INPUT_KEYBOARD_LAYOUT_US + 1U;
+        position.modifiers = 0;
+        solar_os_input_text_t text = {};
+        if (ls.input->resolve_layout_key(&position, &text) == 0 &&
+            text.codepoint >= ' ' && text.codepoint <= '~')
+            return (uint8_t)text.codepoint;
+    }
+
+    uint8_t key = event.key;
     if (key == SOLAR_OS_KEY_LAYOUT_TEXT || key == SOLAR_OS_KEY_LAYOUT_TEXT_CAPS)
     {
         solar_os_input_text_t text = {0, 0};
-        if (ls.input->resolve_layout_key(event, &text) != 0 || text.codepoint == 0 || text.codepoint > 255)
+        if (ls.input == NULL || ls.input->resolve_layout_key(&event, &text) != 0 ||
+            text.codepoint == 0 || text.codepoint > 255)
             return 0;
         key = (uint8_t)text.codepoint;
     }
+    if (physicalKeys && key >= 'A' && key <= 'Z')
+        return (uint8_t)(key - 'A' + 'a');
     return key;
 }
 
-// Everything the keyboard sent since the last call: into the ring (presses
-// and repeats) and the held keys.
+static bool readKeyEvent(solar_os_input_key_event_t *event, bool *reset)
+{
+    if (ls.foreground != NULL)
+    {
+        solar_os_native_foreground_key_v1_t key = {};
+        bool available = false;
+        if (ls.foreground->read_key(&key, &available) != 0 || !available)
+            return false;
+        *event = {};
+        event->source = key.source;
+        event->physical_key = key.physical_key;
+        event->usage = key.usage;
+        event->key = key.key;
+        event->modifiers = key.modifiers;
+        event->action = (solar_os_input_key_action_t)key.action;
+        *reset = key.reset;
+        return true;
+    }
+    return keyboard != 0 && ls.input->keyboard_read(keyboard, event, reset) == 0;
+}
+
 bool livescriptPollKeyboard()
 {
-    if (keyboard == 0)
-        return false;
-    solar_os_input_key_event_t event;
-    bool reset = false;
-    while (ls.input->keyboard_read(keyboard, &event, &reset) == 0)
+    for (size_t read = 0; read < sizeof(keyRing); ++read)
     {
+        solar_os_input_key_event_t event;
+        bool reset;
+        if (!readKeyEvent(&event, &reset))
+            break;
         if (reset)
         {
             memset(heldKeys, 0, sizeof(heldKeys));
             keyHead = keyTail = 0;
             continue;
         }
-        if (event.action == SOLAR_OS_INPUT_KEY_RELEASE)
-        {
-            for (auto &held : heldKeys)
-                if (held.physical == event.physical_key)
-                    held = {};
-            continue;
-        }
-        const uint8_t key = keyOf(&event);
-        if (key == 0)
-            continue;
-        if ((event.modifiers & SOLAR_OS_INPUT_MOD_CTRL) != 0 && (key == 3 || key == 'c' || key == 'C'))
+        const uint8_t key = keyOf(event);
+        const bool released = event.action == SOLAR_OS_INPUT_KEY_RELEASE;
+        if (!released && (event.key == SOLAR_OS_KEY_APP_EXIT || event.key == 0x1d || event.key == 3 ||
+            ((event.modifiers & SOLAR_OS_INPUT_MOD_CTRL) != 0 &&
+             (event.key == 'c' || event.key == 'C' || key == 'c' || key == 'C'))))
             return true;
-        if (event.action == SOLAR_OS_INPUT_KEY_PRESS && event.physical_key != SOLAR_OS_INPUT_PHYSICAL_NONE)
+
+        // Physical identities are local to each source. The foreground
+        // service also gives character-only taps a timed press and release.
+        if (event.physical_key != SOLAR_OS_INPUT_PHYSICAL_NONE || (ls.foreground != NULL && key != 0))
+        {
+            HeldKey *slot = NULL;
             for (auto &held : heldKeys)
-                if (held.physical == SOLAR_OS_INPUT_PHYSICAL_NONE)
+            {
+                if (held.key != 0 && held.source == event.source && held.physical == event.physical_key &&
+                    (event.physical_key != SOLAR_OS_INPUT_PHYSICAL_NONE || held.key == key))
                 {
-                    held = {event.physical_key, key};
+                    slot = &held;
                     break;
                 }
+                if (slot == NULL && held.key == 0 && event.action == SOLAR_OS_INPUT_KEY_PRESS)
+                    slot = &held;
+            }
+            if (slot != NULL && released)
+                *slot = {};
+            else if (slot != NULL && event.action == SOLAR_OS_INPUT_KEY_PRESS)
+                *slot = {event.physical_key, event.source, key};
+        }
+        if (released || key == 0)
+            continue;
         const uint8_t next = (uint8_t)((keyHead + 1) % sizeof(keyRing));
         if (next != keyTail)
         {
@@ -1020,7 +1161,7 @@ static int scriptKeyHeld(int c)
     openKeyboard();
     livescriptStopIfRequested();
     for (const auto &held : heldKeys)
-        if (held.physical != SOLAR_OS_INPUT_PHYSICAL_NONE && held.key == c)
+        if (held.key != 0 && held.key == c)
             return 1;
     return 0;
 }
@@ -1031,7 +1172,7 @@ static int scriptPause()
 {
     openKeyboard();
     livescriptStopIfRequested();
-    if (keyboard == 0)
+    if (ls.foreground == NULL && keyboard == 0)
         return 0;
     keyTail = keyHead;
     for (;;)
@@ -1066,12 +1207,18 @@ static void releaseScreen()
     wireOrder = false;
     keepFrame = false;
     swappedColors = false;
+    maTouchFramebuffer = false;
     frameOrigin = 0;
     forgetUnderText();
     if (surface != NULL)
         (void)ls.lease->gfx_release(lease);
     if (lease != 0)
         (void)ls.lease->close(lease); // the terminal comes back
+    if (consoleGraphics)
+    {
+        (void)ls.foreground->console_gfx_release();
+        consoleGraphics = false;
+    }
     surface = NULL;
     lease = 0;
     free(frame);
@@ -1130,9 +1277,11 @@ static void bindAll()
     bindFunction((char *)"void", (char *)"enableGraphicMode", NULL, (void *)scriptEnableGraphicMode);
     bindFunction((char *)"void", (char *)"enableDirectGraphicMode", NULL, (void *)scriptEnableDirectGraphicMode);
     bindFunction((char *)"void", (char *)"updateDisplay", NULL, (void *)scriptUpdateDisplay);
+    bindFunction((char *)"void", (char *)"presentCanvas", (char *)"uint16_t*,int,int,int", (void *)scriptPresentCanvas);
     bindFunction((char *)"void", (char *)"clear", NULL, (void *)scriptClear);
     bindFunction((char *)"int", (char *)"readKey", NULL, (void *)scriptReadKey);
     bindFunction((char *)"int", (char *)"keyHeld", (char *)"int", (void *)scriptKeyHeld);
+    bindFunction((char *)"void", (char *)"usePhysicalKeys", NULL, (void *)scriptUsePhysicalKeys);
     bindFunction((char *)"int", (char *)"pause", NULL, (void *)scriptPause);
     bindFunction((char *)"void", (char *)"keepFrame", (char *)"int", (void *)scriptKeepFrame);
     bindFunction((char *)"void", (char *)"swapColorBytes", (char *)"int", (void *)scriptSwapColorBytes);
@@ -1350,7 +1499,6 @@ static int run(const char *name)
     free(data);
     if (!exec.isExeExists())
         return 1; // the compiler or the loader has said why
-    loadWad(scriptPath); // the resolved path readFile() kept
     if (!livescriptCodePublished(true))
     {
         // the firmware could not make the code visible to instruction fetch:
@@ -1362,6 +1510,13 @@ static int run(const char *name)
     }
     livescriptPrint("%s: %u bytes of code, %s in %u ms\n", name, (unsigned)exec.exe.binary_size,
                     binary ? "loaded" : "compiled", msSince(t0));
+    loadWad(scriptPath);
+    if (livescriptStopRequested())
+    {
+        releaseAsmNames();
+        exec.free();
+        return ls.foreground != NULL ? 0 : 1;
+    }
     livescriptSetRunning(&exec.exe);
     bool completed = exec.execute("main");
     livescriptSetRunning(NULL);
@@ -1369,7 +1524,7 @@ static int run(const char *name)
     releaseScreen();
     releaseAsmNames();
     exec.free();
-    return completed ? 0 : 1;
+    return completed || (ls.foreground != NULL && livescriptInterrupted()) ? 0 : 1;
 }
 
 static void usage()
@@ -1447,7 +1602,7 @@ extern "C" __attribute__((visibility("default"))) int main(int argc, char **argv
     }
     void *worker = NULL;
     bool started = false;
-    if (ls.thread != NULL)
+    if (ls.thread != NULL && ls.foreground == NULL)
     {
         livescriptCapture(true);
         // core 1, away from Wi-Fi and the USB host; but a panel with its own
@@ -1479,5 +1634,7 @@ extern "C" __attribute__((visibility("default"))) int main(int argc, char **argv
     else
         work(&job); // no thread service: on the shell's own task
     livescriptRelease();
+    if (ls.foreground != NULL)
+        ls.foreground->set_exit_code(job.status);
     return job.status;
 }

@@ -545,11 +545,9 @@ void clearScreen(uint16_t c)
 
 void blankPanel()
 {
-   uint16_t black = col(0, 0, 0);
    for (int k = 0; k < 2; k++)
    {
-      for (int i = 0; i < 480 * stride; i++)
-         display[i] = black;
+      clear();
       updateDisplay();
    }
 }
