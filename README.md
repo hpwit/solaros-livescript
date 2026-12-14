@@ -91,6 +91,9 @@ with an error where it used to give wrong code.
 | `int keyHeld(int c)` | 1 while a key that produced `c` is held |
 | `void usePhysicalKeys()` | since 0.8.2, call before reading input to use unshifted US QWERTY key positions for printable game controls. Sources without a keyboard usage code fall back to their usual key code, with ASCII letters folded to lowercase |
 | `int pause()` | discard queued keys and wait for an ASCII key. Returns 0 if keyboard capture is unavailable |
+| `int touched()`, `int touchX()`, `int touchY()` | the touch screen: 1 while a finger is on it, and where it is (or was last), in screen pixels. The first call captures the panel until the script ends; SolarOS reports one finger |
+| `int touchIn(int x0, int y0, int x1, int y1)` | 1 while the finger is in that rectangle (x0 <= x < x1, y0 <= y < y1): a key of a game pad drawn on the screen |
+| `int touchWidth()`, `int touchHeight()` | the size of the touch coordinates (the screen's, once `enableGraphicMode()` has run; 800 x 480 before), to place zones whatever the display |
 | `void swapColorBytes(int on)` | 1 makes `color565()` and `hsv2()` return high-byte-first pixels. It also selects high-byte-first pixels for `enableGraphicMode()`. Set 0 to restore the defaults |
 | `int loadFile(char *name, uint8_t *buffer, int max)` | read up to `max` bytes into `buffer`. A bare filename resolves next to the running `.sc` or `.bin`. Returns the number of bytes read or -1 on error |
 | `int argc`, `int arg(int i)`, `float argf(int i)`, `char *argstr(int i)` | the script's arguments, as in `livescript run game.sc 1` |

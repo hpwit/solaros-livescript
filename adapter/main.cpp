@@ -57,6 +57,8 @@ static solar_os_gfx_t *surface = NULL;
 static uint16_t *frame = NULL;
 static uint16_t *display = NULL; // what the script sees as `uint16_t *display`
 static uint32_t width = 0, height = 0, stride = 0;
+// the whole screen, whatever setPixelSize() does: touchWidth(), touchHeight()
+static uint16_t screenWidth = 0, screenHeight = 0;
 // updateDisplay() draws the frame into the session's own surface with
 // gfx.blit_raster (as RGB888), which SolarOS converts for its display:
 // the 256 colours of a colour surface, or black and white with gray
@@ -172,6 +174,8 @@ static void enableGraphics(bool leasedFrames)
         why = "the screen's size is unknown";
     else
     {
+        screenWidth = w;
+        screenHeight = h;
         const solar_os_display_format_t format = ls.gfx->format(surface);
         monochrome = format == SOLAR_OS_DISPLAY_FORMAT_MONO1 || format == SOLAR_OS_DISPLAY_FORMAT_INDEX2;
         if (leasedFrames && canPresentLeasedFrames(w))
@@ -1143,6 +1147,104 @@ bool livescriptPollKeyboard()
     return false;
 }
 
+// ---- the touch screen ----
+//
+// touched(), touchX(), touchY() and touchIn(x0, y0, x1, y1): the first call
+// captures the touch panel (input.pointer_open) until the script ends. The
+// panel reports one finger; its place is in panel pixels (800 x 480 on the
+// MaTouch 5", 480 x 320 on the Freenove 4"), whatever setPixelSize() does.
+// touchWidth() and touchHeight() give that size once enableGraphicMode() has
+// run (800 x 480 before). touchX() and touchY() keep the last place after the
+// finger is lifted.
+
+static solar_os_native_handle_t touchPanel = 0;
+static int touchDown = 0, touchLastX = 0, touchLastY = 0;
+
+static void openTouch()
+{
+    if (touchPanel != 0 || ls.input == NULL)
+        return;
+    for (size_t i = 0; i < ls.input->source_count(); i++)
+    {
+        solar_os_input_source_info_t info;
+        if (!ls.input->source_get(i, &info) || !info.ready ||
+            (info.capabilities & SOLAR_OS_INPUT_CAP_POINTER_ABSOLUTE) == 0)
+            continue;
+        // INVALID_STATE while a finger is down: tried again at the next call
+        if (ls.input->pointer_open(info.name, &touchPanel) == 0)
+            return;
+        touchPanel = 0;
+    }
+}
+
+static void pollTouch()
+{
+    openTouch();
+    if (touchPanel == 0)
+        return;
+    solar_os_input_pointer_sample_t sample;
+    bool reset = false;
+    while (ls.input->pointer_read(touchPanel, &sample, &reset) == 0)
+    {
+        if (reset)
+        {
+            touchDown = 0;
+            continue;
+        }
+        const solar_os_input_pointer_event_t &e = sample.event;
+        if (e.mode != SOLAR_OS_INPUT_POINTER_ABSOLUTE)
+            continue;
+        touchLastX = e.x;
+        touchLastY = e.y;
+        if (e.action == SOLAR_OS_INPUT_POINTER_PRESS)
+            touchDown = 1;
+        else if (e.action == SOLAR_OS_INPUT_POINTER_RELEASE)
+            touchDown = 0;
+    }
+    if (reset)
+        touchDown = 0;
+}
+
+static void closeTouch()
+{
+    if (touchPanel != 0)
+        (void)ls.input->pointer_close(touchPanel);
+    touchPanel = 0;
+    touchDown = touchLastX = touchLastY = 0;
+}
+
+// touched(): 1 while a finger is on the panel.
+static int scriptTouched()
+{
+    livescriptStopIfRequested();
+    pollTouch();
+    return touchDown;
+}
+
+static int scriptTouchX()
+{
+    pollTouch();
+    return touchLastX;
+}
+
+static int scriptTouchY()
+{
+    pollTouch();
+    return touchLastY;
+}
+
+static int scriptTouchWidth() { return screenWidth ? screenWidth : 800; }
+static int scriptTouchHeight() { return screenHeight ? screenHeight : 480; }
+
+// touchIn(x0, y0, x1, y1): 1 while the finger is in that rectangle
+// (x0 <= x < x1, y0 <= y < y1): a key of a game pad drawn on the panel.
+static int scriptTouchIn(int x0, int y0, int x1, int y1)
+{
+    livescriptStopIfRequested();
+    pollTouch();
+    return touchDown && touchLastX >= x0 && touchLastX < x1 && touchLastY >= y0 && touchLastY < y1;
+}
+
 // readKey(): the next key pressed (repeats included), 0 when none is waiting.
 static int scriptReadKey()
 {
@@ -1283,6 +1385,12 @@ static void bindAll()
     bindFunction((char *)"int", (char *)"keyHeld", (char *)"int", (void *)scriptKeyHeld);
     bindFunction((char *)"void", (char *)"usePhysicalKeys", NULL, (void *)scriptUsePhysicalKeys);
     bindFunction((char *)"int", (char *)"pause", NULL, (void *)scriptPause);
+    bindFunction((char *)"int", (char *)"touched", NULL, (void *)scriptTouched);
+    bindFunction((char *)"int", (char *)"touchX", NULL, (void *)scriptTouchX);
+    bindFunction((char *)"int", (char *)"touchY", NULL, (void *)scriptTouchY);
+    bindFunction((char *)"int", (char *)"touchWidth", NULL, (void *)scriptTouchWidth);
+    bindFunction((char *)"int", (char *)"touchHeight", NULL, (void *)scriptTouchHeight);
+    bindFunction((char *)"int", (char *)"touchIn", (char *)"int,int,int,int", (void *)scriptTouchIn);
     bindFunction((char *)"void", (char *)"keepFrame", (char *)"int", (void *)scriptKeepFrame);
     bindFunction((char *)"void", (char *)"swapColorBytes", (char *)"int", (void *)scriptSwapColorBytes);
     bindFunction((char *)"int", (char *)"loadFile", (char *)"char*,uint8_t*,int", (void *)scriptLoadFile);
@@ -1521,6 +1629,7 @@ static int run(const char *name)
     bool completed = exec.execute("main");
     livescriptSetRunning(NULL);
     closeKeyboard();
+    closeTouch();
     releaseScreen();
     releaseAsmNames();
     exec.free();
