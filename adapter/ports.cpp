@@ -208,13 +208,14 @@ static int netConnect(const char *host, int port, int tls, char *peer, int peerS
         strncpy(peer, host, (size_t)peerSize - 1);
         peer[peerSize - 1] = 0;
     }
+    if (r == 0)
+        noteChannel((int)channel, tls ? SOLAR_OS_NATIVE_NET_TLS : SOLAR_OS_NATIVE_NET_TCP);
     netUnlock();
     if (r != 0)
     {
         printf("net: %s:%d: no %sconnection (%d)\r\n", host, port, tls ? "TLS " : "", r);
         return -1;
     }
-    noteChannel((int)channel, tls ? SOLAR_OS_NATIVE_NET_TLS : SOLAR_OS_NATIVE_NET_TCP);
     return (int)channel;
 }
 
@@ -230,13 +231,14 @@ static int netUdp(int localPort)
     uint32_t channel = 0;
     netLock();
     int r = ls.net->udp_open(netContext, (uint16_t)localPort, &channel);
+    if (r == 0)
+        noteChannel((int)channel, SOLAR_OS_NATIVE_NET_UDP);
     netUnlock();
     if (r != 0)
     {
         printf("net: cannot open UDP port %d (%d)\r\n", localPort, r);
         return -1;
     }
-    noteChannel((int)channel, SOLAR_OS_NATIVE_NET_UDP);
     return (int)channel;
 }
 
@@ -253,7 +255,6 @@ static int netSend(int conn, int tls, const char *data, int len)
 static int netRecv(int conn, int tls, char *buf, int max, int timeoutMs, char *peer, int peerSize, int *peerPort)
 {
     (void)tls;
-    const uint32_t type = typeOf(conn);
     const int64_t deadline = (int64_t)ls.time->now_us() + (int64_t)timeoutMs * 1000;
     for (;;)
     {
@@ -263,6 +264,7 @@ static int netRecv(int conn, int tls, char *buf, int max, int timeoutMs, char *p
             slice = 20;
         solar_os_native_net_receive_v1_t result;
         netLock();
+        const uint32_t type = typeOf(conn);
         int r = ls.net->receive(netContext, (uint32_t)conn, type, buf, (size_t)max, slice, &result);
         netUnlock();
         if (r != 0)
@@ -299,8 +301,8 @@ static void netClose(int conn)
 {
     netLock();
     (void)ls.net->channel_close(netContext, (uint32_t)conn);
-    netUnlock();
     forgetChannel(conn);
+    netUnlock();
 }
 
 static int netPing(const char *host, int timeoutMs)
@@ -343,6 +345,7 @@ static void netLocalIP(char *out, int size) { (void)wifiAddress(out, size); }
 
 static const ScriptNetPort netPort = {
     netConnect, NULL, NULL, netUdp, netSend, netRecv, netSendTo, netClose, netPing, netReady, netLocalIP,
+    livescriptLock, livescriptUnlock,
 };
 
 void livescriptTaskCooperate()
@@ -374,7 +377,9 @@ void livescriptPortsBegin()
     memset(channels, 0, sizeof(channels));
     if (netMutex == NULL && HAS(ls.thread, mutex_create) && ls.thread->mutex_create(&netMutex, 0) != 0)
         netMutex = NULL;
-    if (HAS(ls.net, create) && HAS(ls.net, close) && ls.net->create("livescript", &netContext) != 0)
+    const bool canSerialize = netMutex != NULL || !taskKeyMade || !livescriptHasLock();
+    if (canSerialize && HAS(ls.net, create) && HAS(ls.net, close) &&
+        ls.net->create("livescript", &netContext) != 0)
         netContext = 0;
 }
 
