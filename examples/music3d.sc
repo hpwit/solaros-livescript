@@ -4,10 +4,8 @@
 // The model: 128 flat faces. Each frame they are turned, the ones facing
 // away dropped, shaded by their angle to a light, sorted from far to near
 // and filled (the near ones cover the far ones), one row at a time with
-// vfill16(). The drawing is a task on core 1, at half the screen's size in
-// two buffers: while it draws one, main() shows the other, enlarged to the
-// screen by presentCanvas(). The music player is on core 0. playMusic() plays an MML
-// tune on a thread of its own: the script only draws. Three parts separated
+// vfill16(). The main script draws and presents a half-resolution frame.
+// The music player runs on core 0. Three parts separated
 // by ';' play together: a melody, a bass and an arpeggio, over A minor, F, C
 // and G, looped. Any key or Ctrl+C stops it.
 
@@ -17,6 +15,7 @@
 #define FACES 128        // RING * TUBE
 #define VERTICES 128
 #define HALFMAX 96000    // a buffer: half of an 800 x 480 screen at most
+#define FRAME_MS 40     // at most 25 frames per second
 
 // the tune: melody; bass; arpeggio (one string: the language does not join
 // literals as C does). The arpeggio gives its notes by number (n57: A3).
@@ -42,13 +41,10 @@ float starX[STARS];
 float starY[STARS];
 float starZ[STARS];
 
-// the two frames being drawn and shown, CW x CH each, one after the other
-uint16_t buf[192000];
-int base;                // the one being drawn: 0 or HALFMAX
+// the frame being drawn, CW x CH
+uint16_t buf[HALFMAX];
 int CW;
 int CH;
-int ready = -1;          // the frame drawn and waiting for main(), or -1
-int running = 1;
 
 int cx;
 int cy;
@@ -76,7 +72,7 @@ void span(int y, int xa, int xb)
    if (xb > CW - 1)
       xb = CW - 1;
    if (xa <= xb)
-      vfill16(&buf[base + y * CW + xa], fillColor, xb - xa + 1);
+      vfill16(&buf[y * CW + xa], fillColor, xb - xa + 1);
 }
 
 // a triangle filled with fillColor, row by row from its top corner
@@ -146,7 +142,7 @@ void drawStars(float speed)
       if (b < 40)
          b = 40;
       if (x >= 0 && y >= 0 && x < CW && y < CH)
-         buf[base + y * CW + x] = color565(b, b, b);
+         buf[y * CW + x] = color565(b, b, b);
    }
 }
 
@@ -281,41 +277,17 @@ void drawModel(int hueShift)
    }
 }
 
-// the drawing, on core 1: a frame into one buffer, handed to main(), then
-// the other buffer
-void renderer(int unused)
+void drawFrame(float t)
 {
-   uint32_t t0 = millis();
-   int k = 0;
-   while (running == 1)
-   {
-      base = k * HALFMAX;
-      float t = (millis() - t0) / 1000.0;
-      // the beat at 112 quarters a minute: a small pulse on each
-      float beat = t * 112.0 / 60.0;
-      int whole = beat;
-      float phase = beat - whole;
-      float size = focal * (0.92 + 0.06 * (1.0 - phase) * (1.0 - phase));
-      vfill16(&buf[base], 0, CW * CH);
-      drawStars(0.03);
-      project(t * 0.9, 0.5 + sin(t * 0.4) * 0.5, size);
-      drawModel(t * 40);
-      // wait until main() has taken the frame before
-      int waiting = 1;
-      while (waiting == 1 && running == 1)
-      {
-         lock(0);
-         if (ready == -1)
-         {
-            ready = k;
-            waiting = 0;
-         }
-         unlock(0);
-         if (waiting == 1)
-            delay(1);
-      }
-      k = 1 - k;
-   }
+   // the beat at 112 quarters a minute: a small pulse on each
+   float beat = t * 112.0 / 60.0;
+   int whole = beat;
+   float phase = beat - whole;
+   float size = focal * (0.92 + 0.06 * (1.0 - phase) * (1.0 - phase));
+   vfill16(buf, 0, CW * CH);
+   drawStars(0.03);
+   project(t * 0.9, 0.5 + sin(t * 0.4) * 0.5, size);
+   drawModel(t * 40);
 }
 
 int main()
@@ -335,38 +307,26 @@ int main()
       newStar(i);
    makeModel();
 
-   // Reserve the renderer task before audio playback claims its buffers.
-   int drawer = startTaskOn(renderer, 0, 1, 1, 8192);
-
    // the sound: a soft saw through a filter, short notes
    synthWave(2);
    synthEnvelope(8, 160, 45, 220);
    synthFilter(2600, 20);
-   playMusic(tune, 1);
+   if (playMusic(tune, 1) != 0)
+      printfln("music3d: music could not start");
 
    uint32_t t0 = millis();
    int frames = 0;
    while (readKey() == 0)
    {
-      lock(0);
-      int k = ready;
-      unlock(0);
-      if (k >= 0)
-      {
-         textColor(255, 255, 255);
-         drawText(8, 16, "LiveScript: 3D + synth");
-         // the frame, enlarged to the screen, and shown
-         presentCanvas(&buf[k * HALFMAX], CW, CH, 1);
-         lock(0);
-         ready = -1;
-         unlock(0);
-         frames++;
-      }
-      else
-         delay(1);
+      uint32_t start = millis();
+      drawFrame((start - t0) / 1000.0);
+      textColor(255, 255, 255);
+      drawText(8, 16, "LiveScript: 3D + synth");
+      presentCanvas(buf, CW, CH, 1);
+      frames++;
+      uint32_t elapsed = millis() - start;
+      delay(elapsed < FRAME_MS ? FRAME_MS - elapsed : 1);
    }
-   running = 0;
-   waitTask(drawer);
    stopMusic();
    printfln("%d frames, %d a second", frames, frames * 1000 / (millis() - t0 + 1));
    return 0;

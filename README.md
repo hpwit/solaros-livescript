@@ -231,7 +231,7 @@ sound, on the board's default audio output.
 - The tune is copied and played on a worker of the thread service, pinned to core 0. On firmware with LiveScript foreground suspend, switching away pauses the tune and releases the audio output. Returning resumes the tune and any held notes. The music and every note stop when the script ends.
 - The language does not join string literals: a tune is one literal (or a `char *` global).
 
-[music3d.sc](examples/music3d.sc) turns a shaded torus over a starfield while three parts (melody, bass, arpeggio) play in the background. The drawing is a task on core 1, at half the screen's size, shown enlarged by `presentCanvas()`.
+[music3d.sc](examples/music3d.sc) turns a shaded torus over a starfield while three parts (melody, bass, arpeggio) play in the background. The demo draws into one half-resolution buffer and enlarges each frame with `presentCanvas()`.
 
 See the [language reference](https://github.com/hpwit/new-parser#readme) and
 [shader guide](https://github.com/hpwit/new-parser/blob/main/docs/shaders.md)
