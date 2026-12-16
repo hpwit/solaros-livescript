@@ -14,6 +14,7 @@ endif()
 file(GLOB LIVESCRIPT_INPUTS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/adapter/*" "${CMAKE_CURRENT_SOURCE_DIR}/adapter/idf/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/adapter/idf/*/*" "${CMAKE_CURRENT_SOURCE_DIR}/compiler/src/*"
+    "${CMAKE_CURRENT_SOURCE_DIR}/patches/compiler/*.patch"
     "${CMAKE_CURRENT_SOURCE_DIR}/module.toml" "${SOLAROS_FIRMWARE_PROJECT_DIR}/include/solar_os*.h")
 add_custom_command(OUTPUT livescript.app.elf
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/build.py"

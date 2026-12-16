@@ -28,6 +28,7 @@ void livescriptStopIfRequested();
 
 static uint32_t taskKey = 0;
 static bool taskKeyMade = false;
+static bool taskMemoryUnavailable = false;
 
 namespace
 {
@@ -36,13 +37,15 @@ struct Job
     void (*entry)(void *);
     void *arg;
     void *worker;
+    int64_t lastYieldUs;
 };
 } // namespace
 
 static void jobEntry(void *param)
 {
     Job *job = (Job *)param;
-    (void)ls.thread->key_set(taskKey, job->arg);
+    job->lastYieldUs = (int64_t)ls.time->now_us();
+    (void)ls.thread->key_set(taskKey, job);
     job->entry(job->arg);
     (void)ls.thread->key_set(taskKey, NULL); // the service asks: cleared before return
 }
@@ -50,7 +53,7 @@ static void jobEntry(void *param)
 static void *taskStart(void (*entry)(void *), void *arg, uint32_t stackBytes, int priority, int core)
 {
     (void)priority; // the service's workers have one
-    if (!taskKeyMade || !HAS(ls.thread, worker_start))
+    if (!taskKeyMade || !livescriptHasLock() || !HAS(ls.thread, worker_start))
     {
         printf("startTask: this firmware has no workers for tasks\r\n");
         return NULL;
@@ -82,7 +85,13 @@ static void taskJoin(void *thread)
     free(job);
 }
 
-static void *taskCurrent() { return taskKeyMade ? ls.thread->key_get(taskKey) : NULL; }
+static Job *currentJob() { return taskKeyMade ? (Job *)ls.thread->key_get(taskKey) : NULL; }
+
+static void *taskCurrent()
+{
+    Job *job = currentJob();
+    return job != NULL ? job->arg : NULL;
+}
 
 static void taskSleep(uint32_t ms) { ls.time->sleep_ms(ms); }
 
@@ -90,26 +99,18 @@ static void taskSleep(uint32_t ms) { ls.time->sleep_ms(ms); }
 // internal RAM, and the module's heap is PSRAM.
 static void *taskAllocShared(size_t bytes)
 {
-    return HAS(ls.memory, alloc_internal) ? ls.memory->alloc_internal(bytes) : NULL;
+    if (taskMemoryUnavailable || !HAS(ls.memory, alloc_internal))
+        return NULL;
+    void *table = ls.memory->alloc_internal(bytes);
+    taskMemoryUnavailable = table == NULL;
+    return table;
 }
 
 static void taskFreeShared(void *p) { ls.memory->free(p); }
 
-// lock(n): the thread service's mutexes, which carry the barriers between
-// the cores that the script's globals (in PSRAM) need
-static void *taskMutexCreate()
-{
-    void *m = NULL;
-    return HAS(ls.thread, mutex_create) && ls.thread->mutex_create(&m, 0) == 0 ? m : NULL;
-}
-
-static void taskMutexLock(void *m) { (void)ls.thread->mutex_lock(m); }
-static void taskMutexUnlock(void *m) { (void)ls.thread->mutex_unlock(m); }
-static void taskMutexDestroy(void *m) { (void)ls.thread->mutex_destroy(m); }
-
-static const ScriptTaskPort taskPort = {taskStart,       taskJoin,        taskCurrent,     taskSleep,
-                                        taskAllocShared, taskFreeShared,  taskMutexCreate, taskMutexLock,
-                                        taskMutexUnlock, taskMutexDestroy};
+// Use the compiler's cancellable wait on the internal-RAM lock words.
+static const ScriptTaskPort taskPort = {taskStart, taskJoin, taskCurrent, taskSleep, taskAllocShared,
+                                        taskFreeShared, NULL, NULL, NULL, NULL};
 
 // waitTask() and lock() waiting: main() stops on Ctrl+C there, a task when
 // it is asked to
@@ -327,34 +328,16 @@ static const ScriptNetPort netPort = {
     netConnect, NULL, NULL, netUdp, netSend, netRecv, netSendTo, netClose, netPing, netReady, netLocalIP,
 };
 
-// a task's last sleep, by task (taskCurrent())
-static struct
-{
-    void *task;
-    int64_t lastUs;
-} cooperation[SCRIPT_TASKS_MAX];
-
 void livescriptTaskCooperate()
 {
-    void *me = taskCurrent();
-    if (me == NULL)
+    Job *job = currentJob();
+    if (job == NULL)
         return;
     const int64_t now = (int64_t)ls.time->now_us();
-    int slot = -1;
-    for (int i = 0; i < SCRIPT_TASKS_MAX && slot < 0; i++)
-        if (cooperation[i].task == me)
-            slot = i;
-    for (int i = 0; i < SCRIPT_TASKS_MAX && slot < 0; i++)
-        if (cooperation[i].task == NULL || now - cooperation[i].lastUs > 1000000)
-        {
-            slot = i;
-            cooperation[i].task = me;
-            cooperation[i].lastUs = now;
-        }
-    if (slot < 0 || now - cooperation[slot].lastUs < 50000)
+    if (now - job->lastYieldUs < 50000)
         return;
     ls.time->sleep_ms(1);
-    cooperation[slot].lastUs = (int64_t)ls.time->now_us();
+    job->lastYieldUs = (int64_t)ls.time->now_us();
 }
 
 // ---- installation ----
@@ -368,10 +351,10 @@ void livescriptPortsInstall()
 
 void livescriptPortsBegin()
 {
+    taskMemoryUnavailable = false;
     if (HAS(ls.thread, key_create) && !taskKeyMade)
         taskKeyMade = ls.thread->key_create(&taskKey, NULL) == 0;
     memset(channels, 0, sizeof(channels));
-    memset(cooperation, 0, sizeof(cooperation));
     if (netMutex == NULL && HAS(ls.thread, mutex_create) && ls.thread->mutex_create(&netMutex, 0) != 0)
         netMutex = NULL;
     if (ls.net != NULL && netContext == 0 && ls.net->create("livescript", &netContext) != 0)

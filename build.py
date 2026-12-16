@@ -3,13 +3,14 @@
 
     python3 build.py --firmware PATH/TO/solar_os [--cc xtensa-esp32s3-elf-gcc] [--output build]
 
-The compiler is compiler/ (a git submodule: hpwit/new-parser, unchanged); the
+The compiler is compiler/ (a git submodule: hpwit/new-parser); the
 SolarOS side is adapter/. Like SolarOS's Lua module, the ELF links newlib for
 the pure parts of the C library and defines the stateful ones (heap, stdio,
 errno) on the public services, so it imports only what SolarOS exports. It is
 then checked with SolarOS's own ELF validator, from the firmware checkout.
 """
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,6 +23,18 @@ HERE = Path(__file__).resolve().parent
 
 def run(*args, **kw):
     subprocess.run([str(a) for a in args], check=True, **kw)
+
+
+def compiler_source(stage):
+    source = HERE / "compiler" / "src"
+    if not any(source.glob("*.cpp")):
+        raise SystemExit("compiler/src is empty: git submodule update --init")
+    compiler = stage / "compiler"
+    shutil.copytree(source, compiler / "src")
+    patches = sorted((HERE / "patches" / "compiler").glob("*.patch"))
+    run("git", "apply", "--no-index", "--whitespace=error", *patches, cwd=compiler,
+        env={**os.environ, "GIT_CEILING_DIRECTORIES": str(stage)})
+    return compiler / "src"
 
 
 def build(firmware, output, cc, jobs):
@@ -37,21 +50,21 @@ def build(firmware, output, cc, jobs):
         "-Os", "-g0", "-fPIC", "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections",
         "-fno-common", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
     ]
-    cxxflags = [
-        "-std=gnu++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
-        # the compiler's ESP32 build (code generation, executable memory),
-        # with adapter/idf/ standing in for ESP-IDF
-        "-DESP32=1", "-DESP_PLATFORM=1",
-        "-I" + str(HERE / "adapter/idf"), "-I" + str(HERE / "adapter"), "-I" + str(HERE / "compiler/src"),
-        "-I" + str(sdk),
-    ]
-    compiler_sources = sorted((HERE / "compiler/src").glob("*.cpp"))
     adapter_sources = sorted((HERE / "adapter").glob("*.cpp"))
-    if not compiler_sources:
-        raise SystemExit("compiler/src is empty: git submodule update --init")
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".livescript-", dir=output) as staging:
         stage = Path(staging)
+        compiler = compiler_source(stage)
+        compiler_sources = sorted(compiler.glob("*.cpp"))
+        cxxflags = [
+            "-std=gnu++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
+            # Keep diagnostic filenames stable across staging directories.
+            f"-ffile-prefix-map={HERE}=.", f"-ffile-prefix-map={stage}=.",
+            # Use Xtensa code generation with adapter/idf/ standing in for ESP-IDF.
+            "-DESP32=1", "-DESP_PLATFORM=1",
+            "-I" + str(HERE / "adapter/idf"), "-I" + str(HERE / "adapter"),
+            "-I" + str(compiler), "-I" + str(sdk),
+        ]
         compiles = []
         for source in compiler_sources + adapter_sources:
             obj = stage / (source.parent.name + "_" + source.stem + ".o")

@@ -176,7 +176,7 @@ A script can run its own functions on tasks of their own (the compiler's
 | `waitTask(t)`, `int taskRunning(t)`, `stopTask(t)` | waits for task `t`; 1 while it runs; asks it to stop |
 | `lock(n)`, `unlock(n)` | 8 locks, `n` from 0 to 7, for the globals the tasks share |
 
-- A task stops when asked (`stopTask()`, the end of `main()`, Ctrl+C) at its next call of a LiveScript function (`delay()`, `printf()`...). SolarOS's threads cannot be killed: a task in a loop that calls none never stops, and `main()` waits for it when it ends.
+- A task stops when asked (`stopTask()`, the end of `main()`, Ctrl+C) at a cancellation point such as `delay()`, `printf()` or a wait in `lock()`. Include one in each long-running task loop. `main()` releases its locks before joining the tasks.
 - A task's loop gives its core back for a millisecond every 50 ms of work, at those calls, as `main()` does.
 - **The screen, the keys and the touch screen are `main()`'s**: SolarOS's foreground calls belong to its thread. From a task, `updateDisplay()`, `readKey()`, `touched()`... do nothing (and say so once). A task may write into `display`, which `main()` then shows: a frame drawn by several tasks.
 - At most 8 tasks; each stack comes from internal RAM, which some boards are short of: keep them small.
@@ -211,7 +211,8 @@ for ESPLiveScript 2 syntax and shader intrinsics.
 
 | | |
 |---|---|
-| `compiler/` | the compiler, a git submodule of [hpwit/new-parser](https://github.com/hpwit/new-parser), unchanged |
+| `compiler/` | the compiler, a pinned git submodule of [hpwit/new-parser](https://github.com/hpwit/new-parser) |
+| `patches/compiler/` | SolarOS changes applied to a staged copy of the compiler source during the build |
 | `adapter/` | the SolarOS side: `main.cpp` (the command), `platform.cpp` (heap, stdio, C++ lifetimes on the services), `sscanf.cpp`, `idf/` (the ESP-IDF names the compiler uses) |
 | `module.toml` | the package manifest |
 | `build.py`, `CMakeLists.txt` | the build, after SolarOS's Lua module |

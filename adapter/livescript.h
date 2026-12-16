@@ -50,6 +50,7 @@ struct executable;
 // the heap's list of blocks, the output buffer. Held only briefly.
 void livescriptLock();
 void livescriptUnlock();
+bool livescriptHasLock();
 
 // The script's tasks and network on SolarOS's thread and net services
 // (ports.cpp): installed once; begin/end around each run.

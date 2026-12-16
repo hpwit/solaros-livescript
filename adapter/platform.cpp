@@ -85,8 +85,6 @@ bool livescriptConnect()
     shellIO = service<solar_os_native_shell_io_api_v1_t>(SOLAR_OS_NATIVE_SHELL_IO_SERVICE,
                                                          SOLAR_OS_NATIVE_SHELL_IO_ABI,
                                                          THROUGH(solar_os_native_shell_io_api_v1_t, flush));
-    if (HAS(ls.thread, mutex_create) && ls.thread->mutex_create(&moduleMutex, 1) != 0)
-        moduleMutex = NULL;
     shellChannel = HAS(shellIO, current) ? shellIO->current() : NULL;
     if (shellChannel != NULL && HAS(shellIO, cols))
     {
@@ -239,6 +237,8 @@ void livescriptUnlock()
     if (moduleMutex != NULL)
         (void)ls.thread->mutex_unlock(moduleMutex);
 }
+
+bool livescriptHasLock() { return moduleMutex != NULL; }
 
 // ---- the heap ----
 //
@@ -410,6 +410,8 @@ void livescriptConstruct()
 {
     if (constructed)
         return;
+    if (HAS(ls.thread, mutex_create) && ls.thread->mutex_create(&moduleMutex, 1) != 0)
+        moduleMutex = NULL;
     constructed = true;
     // last to first, as ESP-IDF runs them (GCC for Xtensa puts them in
     // .ctors), so the compiler's objects come up in the order they do on
@@ -661,7 +663,7 @@ void livescriptStopIfRequested()
         // (stopTask(), the end of main()) or once main() was stopped. The
         // foreground's calls are main()'s thread's only.
         void *unwind = scriptCurrentUnwind(ex);
-        if (unwind != NULL && (interrupted || scriptTaskStopRequested(ex)))
+        if (unwind != NULL && scriptTaskStopRequested(ex))
             longjmp(*(jmp_buf *)unwind, 1);
         // as the foreground's cooperate() does for main(): a task's loop
         // gives its core back now and then (the idle task, the watchdog)
