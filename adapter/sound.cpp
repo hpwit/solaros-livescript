@@ -25,7 +25,6 @@
 #include "solar_os_native_synth_abi.h"
 #include <math.h>
 #include <string.h>
-#include <stdio.h>
 #include <stdlib.h>
 
 #define HAS(api, field) \
@@ -41,16 +40,14 @@ static bool said = false;
 static solar_os_synth_voice_config_t patch;
 static bool patchRead = false;
 
-static void voiceLock()
+static bool voiceLock()
 {
-    if (voiceMutex != NULL)
-        (void)ls.thread->mutex_lock(voiceMutex);
+    return voiceMutex != NULL && ls.thread->mutex_lock(voiceMutex) == 0;
 }
 
 static void voiceUnlock()
 {
-    if (voiceMutex != NULL)
-        (void)ls.thread->mutex_unlock(voiceMutex);
+    (void)ls.thread->mutex_unlock(voiceMutex);
 }
 
 // the session, opened at the first sound (under the lock)
@@ -63,7 +60,7 @@ static bool voiceReady()
         if (!said)
         {
             said = true;
-            printf("sound: this firmware has no synthesizer (audio.voice)\r\n");
+            livescriptPrint("sound: this firmware has no synthesizer (audio.voice)\r\n");
         }
         return false;
     }
@@ -74,7 +71,7 @@ static bool voiceReady()
         if (!said)
         {
             said = true;
-            printf("sound: the synthesizer is busy or off (%d)\r\n", r);
+            livescriptPrint("sound: could not open the synthesizer (%d)\r\n", r);
         }
         return false;
     }
@@ -122,7 +119,8 @@ static void applyPatch()
 
 static void scriptSynthWave(int w)
 {
-    voiceLock();
+    if (!voiceLock())
+        return;
     if (voiceReady())
     {
         patch.waveform = (solar_os_synth_waveform_t)(w >= 0 && w <= 4 ? w : 0);
@@ -133,7 +131,8 @@ static void scriptSynthWave(int w)
 
 static void scriptSynthEnvelope(int attack, int decay, int sustain, int release)
 {
-    voiceLock();
+    if (!voiceLock())
+        return;
     if (voiceReady())
     {
         const int maxMs = SOLAR_OS_SYNTH_VOICE_ENVELOPE_MAX_MS;
@@ -148,7 +147,8 @@ static void scriptSynthEnvelope(int attack, int decay, int sustain, int release)
 
 static void scriptSynthFilter(int cutoff, int resonance)
 {
-    voiceLock();
+    if (!voiceLock())
+        return;
     if (voiceReady())
     {
         if (cutoff < (int)SOLAR_OS_SYNTH_VOICE_FILTER_CUTOFF_MIN_HZ)
@@ -180,21 +180,24 @@ static void noteOffLocked(int note)
 
 static void scriptNoteOn(int note, int velocity)
 {
-    voiceLock();
+    if (!voiceLock())
+        return;
     noteOnLocked(note, velocity);
     voiceUnlock();
 }
 
 static void scriptNoteOff(int note)
 {
-    voiceLock();
+    if (!voiceLock())
+        return;
     noteOffLocked(note);
     voiceUnlock();
 }
 
 static void scriptAllNotesOff()
 {
-    voiceLock();
+    if (!voiceLock())
+        return;
     if (session != 0)
         (void)voice->all_notes_off(session);
     voiceUnlock();
@@ -219,9 +222,11 @@ struct Part
 
 static char *tune = NULL;
 static bool loopTune = false;
+// Control calls hold this through start/join. The worker only takes voiceMutex.
+static void *playerMutex = NULL;
 static void *worker = NULL;
-static volatile int playing = 0;
-static volatile int stopping = 0;
+static bool playing = false;
+static bool stopping = false;
 static Part parts[MUSIC_PARTS];
 static int partCount = 0;
 
@@ -345,12 +350,13 @@ static void player(void *arg)
         startParts();
         for (;;)
         {
-            if (stopping)
+            if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
                 break;
             const int64_t now = (int64_t)ls.time->now_us();
             bool allDone = true;
             int64_t next = now + 20000;
-            voiceLock();
+            if (!voiceLock())
+                break;
             for (int i = 0; i < partCount; i++)
             {
                 Part *part = &parts[i];
@@ -373,51 +379,62 @@ static void player(void *arg)
             const int64_t wait = next - (int64_t)ls.time->now_us();
             ls.time->sleep_ms(wait > 1000 ? (uint32_t)(wait / 1000) : 1);
         }
-    } while (loopTune && !stopping);
-    voiceLock();
-    for (int i = 0; i < partCount; i++)
-        if (parts[i].sounding >= 0)
-        {
-            noteOffLocked(parts[i].sounding);
-            parts[i].sounding = -1;
-        }
-    voiceUnlock();
-    playing = 0;
+    } while (loopTune && !__atomic_load_n(&stopping, __ATOMIC_ACQUIRE));
+    if (voiceLock())
+    {
+        for (int i = 0; i < partCount; i++)
+            if (parts[i].sounding >= 0)
+            {
+                noteOffLocked(parts[i].sounding);
+                parts[i].sounding = -1;
+            }
+        voiceUnlock();
+    }
+    __atomic_store_n(&playing, false, __ATOMIC_RELEASE);
 }
 
-static void scriptStopMusic()
+static void stopMusicLocked()
 {
     if (worker == NULL)
         return;
-    stopping = 1;
+    __atomic_store_n(&stopping, true, __ATOMIC_RELEASE);
     (void)ls.thread->worker_join(worker);
     worker = NULL;
     free(tune);
     tune = NULL;
-    stopping = 0;
+    __atomic_store_n(&stopping, false, __ATOMIC_RELEASE);
+}
+
+static void scriptStopMusic()
+{
+    if (playerMutex != NULL && ls.thread->mutex_lock(playerMutex) == 0)
+    {
+        stopMusicLocked();
+        (void)ls.thread->mutex_unlock(playerMutex);
+    }
 }
 
 // playMusic(tune, loop): 0, or -1 (no synthesizer, no worker)
-static int scriptPlayMusic(const char *text, int loop)
+static int playMusicLocked(const char *text, int loop)
 {
-    livescriptStopIfRequested();
-    scriptStopMusic(); // the one before
-    voiceLock();
+    stopMusicLocked();
+    if (!voiceLock())
+        return -1;
     const bool ready = voiceReady();
     voiceUnlock();
-    if (!ready || text == NULL || !HAS(ls.thread, worker_start))
+    if (!ready || text == NULL)
         return -1;
     tune = (char *)malloc(strlen(text) + 1);
     if (tune == NULL)
         return -1;
     strcpy(tune, text);
     loopTune = loop != 0;
-    playing = 1;
+    __atomic_store_n(&playing, true, __ATOMIC_RELEASE);
     // core 0: the scripts draw on core 1 (startTaskOn(..., 1, ...))
     if (ls.thread->worker_start(&worker, player, NULL, 4096, 0) != 0)
     {
         worker = NULL;
-        playing = 0;
+        __atomic_store_n(&playing, false, __ATOMIC_RELEASE);
         free(tune);
         tune = NULL;
         return -1;
@@ -425,10 +442,20 @@ static int scriptPlayMusic(const char *text, int loop)
     return 0;
 }
 
+static int scriptPlayMusic(const char *text, int loop)
+{
+    livescriptStopIfRequested();
+    if (playerMutex == NULL || ls.thread->mutex_lock(playerMutex) != 0)
+        return -1;
+    const int result = playMusicLocked(text, loop);
+    (void)ls.thread->mutex_unlock(playerMutex);
+    return result;
+}
+
 static int scriptMusicPlaying()
 {
     livescriptStopIfRequested();
-    return playing;
+    return __atomic_load_n(&playing, __ATOMIC_ACQUIRE);
 }
 
 // ---- installation ----
@@ -453,14 +480,21 @@ void livescriptSoundBegin(const void *voiceApi)
     said = false;
     patchRead = false;
     memset(&patch, 0, sizeof(patch));
-    if (voiceMutex == NULL && HAS(ls.thread, mutex_create) && ls.thread->mutex_create(&voiceMutex, 0) != 0)
+    if (!HAS(ls.thread, mutex_create) || !HAS(ls.thread, mutex_lock) ||
+        !HAS(ls.thread, mutex_unlock) || !HAS(ls.thread, mutex_destroy))
+        return;
+    if (ls.thread->mutex_create(&voiceMutex, 0) != 0)
         voiceMutex = NULL;
+    if (voiceMutex != NULL && HAS(ls.thread, worker_start) && HAS(ls.thread, worker_join) &&
+        ls.thread->mutex_create(&playerMutex, 0) != 0)
+        playerMutex = NULL;
 }
 
 // the script is over: the music, every note, the session
 void livescriptSoundEnd()
 {
-    scriptStopMusic();
+    // The script's tasks have already joined, so there are no control callers.
+    stopMusicLocked();
     if (session != 0)
     {
         (void)voice->all_notes_off(session);
@@ -471,5 +505,10 @@ void livescriptSoundEnd()
     {
         (void)ls.thread->mutex_destroy(voiceMutex);
         voiceMutex = NULL;
+    }
+    if (playerMutex != NULL)
+    {
+        (void)ls.thread->mutex_destroy(playerMutex);
+        playerMutex = NULL;
     }
 }
