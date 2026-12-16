@@ -645,10 +645,42 @@ void vSemaphoreDelete(SemaphoreHandle_t) {}
 
 static executable *running = NULL;
 static bool interrupted = false;
+static bool foregroundPaused = false;
 
 void livescriptSetRunning(executable *ex) { running = ex; }
 executable *livescriptRunning() { return running; }
 bool livescriptInterrupted() { return interrupted; }
+
+void livescriptEnableSuspend()
+{
+    // The optional hardware framebuffer gives SolarOS its display back only
+    // when its borrowed buffers are released. Scripts can retain pointers.
+    const auto *fg = ls.foreground;
+    if (ls.fb == NULL && HAS(fg, enable_suspend) && HAS(fg, suspend_requested) && HAS(fg, suspend))
+        (void)fg->enable_suspend();
+}
+
+static void livescriptSuspendIfRequested()
+{
+    const auto *fg = ls.foreground;
+    if (!HAS(fg, suspend) || !HAS(fg, suspend_requested) ||
+        !fg->suspend_requested() || fg->stop_requested())
+        return;
+    int result = livescriptPauseDisplay();
+    if (result == 0)
+    {
+        __atomic_store_n(&foregroundPaused, true, __ATOMIC_RELEASE);
+        result = fg->suspend();
+        if (result == 0 && !fg->stop_requested())
+            result = livescriptResumeDisplay();
+        __atomic_store_n(&foregroundPaused, false, __ATOMIC_RELEASE);
+    }
+    if (result != 0)
+    {
+        livescriptPrint("\nlivescript: foreground switch failed (%d)\n", result);
+        livescriptAbort();
+    }
+}
 
 // `running` stays set until the run is over: the script's tasks, asked to
 // stop when main() is, still find their own unwind point through it.
@@ -663,8 +695,14 @@ void livescriptStopIfRequested()
         // (stopTask(), the end of main()) or once main() was stopped. The
         // foreground's calls are main()'s thread's only.
         void *unwind = scriptCurrentUnwind(ex);
-        if (unwind != NULL && scriptTaskStopRequested(ex))
-            longjmp(*(jmp_buf *)unwind, 1);
+        for (;;)
+        {
+            if (unwind != NULL && scriptTaskStopRequested(ex))
+                longjmp(*(jmp_buf *)unwind, 1);
+            if (!__atomic_load_n(&foregroundPaused, __ATOMIC_ACQUIRE))
+                break;
+            ls.time->sleep_ms(10);
+        }
         // as the foreground's cooperate() does for main(): a task's loop
         // gives its core back now and then (the idle task, the watchdog)
         livescriptTaskCooperate();
@@ -673,7 +711,10 @@ void livescriptStopIfRequested()
     if (ex->runtimeUnwind == NULL)
         return;
     if (ls.foreground != NULL)
+    {
         solar_os_native_foreground_cooperate(ls.foreground);
+        livescriptSuspendIfRequested();
+    }
     if (livescriptStopRequested() || livescriptPollKeyboard())
     {
         interrupted = true;
@@ -682,6 +723,8 @@ void livescriptStopIfRequested()
         // check; the script's tasks are stopped there
         longjmp(*(jmp_buf *)ex->runtimeUnwind, 1);
     }
+    if (HAS(ls.foreground, console_gfx_take_redraw) && ls.foreground->console_gfx_take_redraw())
+        livescriptRedrawDisplay();
 }
 
 // a fatal error in a host function: back out of what the current thread

@@ -258,6 +258,9 @@ struct QueuedText
 };
 static QueuedText texts[24];
 static int textCount = 0;
+static QueuedText lastSoftwareTexts[24];
+static int lastSoftwareTextCount = 0;
+static bool softwareFrameReady = false;
 static solar_os_gfx_color_t textColor = 0;
 static uint16_t textColor565 = 0xFFFF; // the same, for the frame buffer
 static bool textColorSet = false;
@@ -337,28 +340,37 @@ static void drawTextDirect(uint16_t *buffer, const QueuedText *t, bool swap)
 
 static void drawQueuedText()
 {
-    if (textCount == 0)
-        return;
-    if (direct || leasedPixels != NULL)
-    {
-        const bool swap = leasedPixels != NULL || swappedColors;
-        for (int i = 0; i < textCount; i++)
-            drawTextDirect(display, &texts[i], swap);
-        textCount = 0;
-        return;
-    }
+    const bool swap = leasedPixels != NULL || swappedColors;
     for (int i = 0; i < textCount; i++)
+        drawTextDirect(display, &texts[i], swap);
+    textCount = 0;
+}
+
+static void presentSoftwareFrame()
+{
+    if (!softwareFrameReady)
+        return;
+    solar_os_gfx_raster_t raster = {};
+    raster.pixels = rgb888;
+    raster.pixels_size = (size_t)width * height * 3;
+    raster.width = width;
+    raster.height = height;
+    raster.stride = (size_t)width * 3;
+    raster.format = SOLAR_OS_GFX_RASTER_RGB888;
+    (void)ls.gfx->blit_raster(surface, &raster, 0, 0, (int)width, (int)height, NULL);
+    for (int i = 0; i < lastSoftwareTextCount; i++)
     {
-        ls.gfx->set_color(surface, texts[i].color);
-        if (texts[i].size == 1)
+        const QueuedText &text = lastSoftwareTexts[i];
+        ls.gfx->set_color(surface, text.color);
+        if (text.size == 1)
         {
-            ls.gfx->text(surface, texts[i].x, texts[i].y, texts[i].text);
+            ls.gfx->text(surface, text.x, text.y, text.text);
             continue;
         }
         // bigger: the 5x7 font, a rectangle a dot
-        const int scale = texts[i].size, top = texts[i].y - 7 * scale;
-        int x = texts[i].x;
-        for (const char *c = texts[i].text; *c != 0; c++, x += 6 * scale)
+        const int scale = text.size, top = text.y - 7 * scale;
+        int x = text.x;
+        for (const char *c = text.text; *c != 0; c++, x += 6 * scale)
             for (int col = 0; col < 5; col++)
             {
                 const uint8_t bits = font5x7[(uint8_t)*c * 5 + col];
@@ -367,7 +379,7 @@ static void drawQueuedText()
                         ls.gfx->fill_rect(surface, x + col * scale, top + row * scale, scale, scale);
             }
     }
-    textCount = 0;
+    ls.gfx->present(surface);
 }
 
 // The frame buffer path: the text is drawn on the frame shown, but the
@@ -497,16 +509,11 @@ static void scriptUpdateDisplay()
         *out++ = (uint8_t)((g << 2) | (g >> 4));
         *out++ = (uint8_t)((b << 3) | (b >> 2));
     }
-    solar_os_gfx_raster_t raster;
-    raster.pixels = rgb888;
-    raster.pixels_size = (size_t)n * 3;
-    raster.width = width;
-    raster.height = height;
-    raster.stride = (size_t)width * 3;
-    raster.format = SOLAR_OS_GFX_RASTER_RGB888;
-    (void)ls.gfx->blit_raster(surface, &raster, 0, 0, (int)width, (int)height, NULL);
-    drawQueuedText();
-    ls.gfx->present(surface);
+    memcpy(lastSoftwareTexts, texts, (size_t)textCount * sizeof(*texts));
+    lastSoftwareTextCount = textCount;
+    textCount = 0;
+    softwareFrameReady = true;
+    presentSoftwareFrame();
 }
 
 // Present a script's own packed RGB565 canvas, preserving its aspect ratio.
@@ -1232,6 +1239,42 @@ static void pollTouch()
 
 static void resetTouch() { touchDown = touchLastX = touchLastY = 0; }
 
+int livescriptPauseDisplay()
+{
+    if (lease == 0)
+        return 0;
+    // Keep the frame buffers at their current addresses while the script
+    // is parked. Stop presenting before the next session can draw.
+    const int result = leasedPixels != NULL ? ls.lease->frames_suspend(lease) : 0;
+    return result != 0 ? result :
+        ls.lease->set_policy(lease, SOLAR_OS_NATIVE_DISPLAY_LEASE_BLOCK_TERMINAL, 0);
+}
+
+int livescriptResumeDisplay()
+{
+    keyHead = keyTail = 0;
+    memset(heldKeys, 0, sizeof(heldKeys));
+    resetTouch();
+    if (lease == 0)
+        return 0;
+    const uint32_t policy = SOLAR_OS_NATIVE_DISPLAY_LEASE_BLOCK_TERMINAL;
+    const int result = ls.lease->set_policy(lease, policy, policy);
+    if (result != 0)
+        return result;
+    if (leasedPixels != NULL)
+        return ls.lease->frames_resume(lease);
+    presentSoftwareFrame();
+    return 0;
+}
+
+void livescriptRedrawDisplay()
+{
+    if (leasedPixels != NULL)
+        (void)ls.lease->frames_redraw(lease);
+    else if (surface != NULL && !direct)
+        presentSoftwareFrame();
+}
+
 // touched(): 1 while a finger is on the screen.
 static int scriptTouched()
 {
@@ -1369,6 +1412,8 @@ static void releaseScreen()
     rgb888 = NULL;
     width = height = stride = monochrome = 0;
     textCount = 0;
+    lastSoftwareTextCount = 0;
+    softwareFrameReady = false;
     textColorSet = false;
     textSize = 1;
 }
@@ -1671,6 +1716,7 @@ static int run(const char *name)
     }
     livescriptPortsBegin();
     livescriptSetRunning(&exec.exe);
+    livescriptEnableSuspend();
     // main() returning (or stopped) stops its tasks and closes its sockets
     // first (the compiler's enterScript())
     bool completed = exec.execute("main");

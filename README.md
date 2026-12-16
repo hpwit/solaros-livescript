@@ -57,6 +57,11 @@ Include one of these calls in long-running loops. Graphical scripts draw on
 their display session. A direct run from a port shell borrows the primary
 display. SolarOS redraws the terminal when the script exits.
 
+With firmware that supports resumable LiveScript sessions, `Alt+Tab` or
+`Alt+Right` pauses a running display script at one of these calls. Switch back
+to continue with its script state and frame buffers intact. The optional
+hardware `framebuffer` service still requires an uninterrupted display session.
+
 ## What a script can call
 
 Scripts can call the compiler's built-ins (`printf`, `printfln`, `alloc`,

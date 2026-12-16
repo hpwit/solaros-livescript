@@ -79,6 +79,10 @@ bool livescriptPollKeyboard();
 
 // True when the host asks the command to stop.
 bool livescriptStopRequested();
+void livescriptEnableSuspend();
+int livescriptPauseDisplay();
+int livescriptResumeDisplay();
+void livescriptRedrawDisplay();
 
 // The compiler's global objects: constructed before it is used, destroyed
 // and every block it still holds given back before the command returns
