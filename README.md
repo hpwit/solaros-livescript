@@ -72,7 +72,9 @@ resolutions, Game Boy cartridges and maths functions for solarOSmatouch's games.
 LiveScript 0.9.0 uses ESPLiveScript 2.5.0: the compiler is 18% faster on
 the board for the same machine code, takes C escapes in strings, and stops
 with an error where it used to give wrong code. LiveScript 0.10.0 adds the
-touch screen, the script's own tasks and the network (below).
+touch screen, the script's own tasks and the network (below). LiveScript
+0.11.0 adds sound on SolarOS's synthesizer, with music played in the
+background.
 
 | | |
 |---|---|
@@ -209,6 +211,27 @@ Wi-Fi on first (`wifi on`). TCP, TLS and UDP require the firmware's
 - 8 sockets per script, closed when `main()` ends. The calls work from tasks too; a `netRecv()` that waits does so in slices of 20 ms, so that Ctrl+C stops it and the other tasks' calls go through.
 
 [net.sc](examples/net.sc) prints the board's address, a ping, and a page over HTTP and HTTPS.
+
+### Sound
+
+On SolarOS's synthesizer (the `audio.voice` service): 8 voices sharing one
+sound, on the board's default audio output.
+
+| | |
+|---|---|
+| `synthWave(int w)` | the waveform: 0 square, 1 triangle, 2 saw, 3 sine, 4 noise |
+| `synthEnvelope(int attackMs, int decayMs, int sustainPercent, int releaseMs)` | how each note starts and fades |
+| `synthFilter(int cutoffHz, int resonancePercent)` | a low-pass filter |
+| `noteOn(int note, int velocity)`, `noteOff(int note)`, `allNotesOff()` | a MIDI note (60: middle C), velocity 1 to 127 |
+| `int playMusic(char *tune, int loop)` | starts an MML tune in the background. Returns 0 on start or -1 if the tune has no notes or rests, the player cannot start, or the synthesizer rejects an opening note. |
+| `stopMusic()`, `int musicPlaying()` | stops it; 1 while it plays |
+
+- **MML**: up to 4 parts separated by `;`, played together. In a part: notes `c d e f g a b` (`+` or `#` sharp, `-` flat), each with an optional length (`4` a quarter, `8` an eighth...) and dots; `r` a rest; `o4` the octave, `<` and `>` one down and up; `l8` the length of the notes that give none; `t120` the tempo (quarters a minute); `v100` the velocity; `n60` a note by its number.
+- If a later note cannot play, for example when the audio output is busy after an opening rest, the player reports the error in the shell and `musicPlaying()` returns 0.
+- The tune is copied and played on a worker of the thread service, pinned to core 0. On firmware with LiveScript foreground suspend, switching away pauses the tune and releases the audio output. Returning resumes the tune and any held notes. The music and every note stop when the script ends.
+- The language does not join string literals: a tune is one literal (or a `char *` global).
+
+[music3d.sc](examples/music3d.sc) turns a shaded torus over a starfield while three parts (melody, bass, arpeggio) play in the background. The demo draws into one half-resolution buffer and enlarges each frame with `presentCanvas()`.
 
 See the [language reference](https://github.com/hpwit/new-parser#readme) and
 [shader guide](https://github.com/hpwit/new-parser/blob/main/docs/shaders.md)

@@ -30,7 +30,7 @@
 #include "compile_progress.h"
 #include "script_executable.h"
 
-#define LIVESCRIPT_VERSION "0.10.0"
+#define LIVESCRIPT_VERSION "0.11.0"
 // The worker's stack, from the thread service (internal RAM, one block):
 // 16 KB, its largest, or less when internal RAM is short (Wi-Fi on a board
 // with a large panel). The compiler needs about 9 KB for ballshader.sc;
@@ -1461,6 +1461,7 @@ static void bindAll()
     // the net... functions (the compiler's script_net.h)
     livescriptPortsInstall();
     registerNetworkBuiltins();
+    livescriptSoundBind();
     bindFunction((char *)"uint32_t", (char *)"millis", NULL, (void *)scriptMillis);
     bindFunction((char *)"uint32_t", (char *)"micros", NULL, (void *)scriptMicros);
     bindFunction((char *)"void", (char *)"delay", (char *)"uint32_t", (void *)scriptDelay);
@@ -1715,12 +1716,14 @@ static int run(const char *name)
         return ls.foreground != NULL ? 0 : 1;
     }
     livescriptPortsBegin();
+    livescriptSoundBegin(ls.voice);
     livescriptSetRunning(&exec.exe);
     livescriptEnableSuspend();
     // main() returning (or stopped) stops its tasks and closes its sockets
     // first (the compiler's enterScript())
     bool completed = exec.execute("main");
     livescriptSetRunning(NULL);
+    livescriptSoundEnd();
     livescriptPortsEnd();
     closeKeyboard();
     resetTouch();

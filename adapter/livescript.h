@@ -31,6 +31,7 @@ struct LiveScriptHost
     const solar_os_native_thread_api_v1_t *thread;      // optional: a worker with its own stack, the script's tasks
     const solar_os_native_net_api_v1_t *net;            // optional: the script's sockets (netConnect()...)
     const solar_os_native_wifi_api_v1_t *wifi;          // optional: the board's address (netLocalIP())
+    const void *voice;                                  // optional: the synthesizer (audio.voice), sound.cpp
     const solar_os_native_display_lease_api_v1_t *lease; // optional: borrowing the screen
     const solar_os_native_gfx_api_v1_t *gfx;            // optional: drawing on it
     const solar_os_native_input_api_v1_t *input;        // optional: the keyboard
@@ -57,6 +58,14 @@ bool livescriptHasLock();
 void livescriptPortsInstall();
 void livescriptPortsBegin();
 void livescriptPortsEnd();
+// Sound on the synthesizer (sound.cpp): its functions bound with the others;
+// begin/end around each run (the end stops the music and every note).
+void livescriptSoundBind();
+void livescriptSoundBegin(const void *voiceApi);
+void livescriptSoundEnd();
+int livescriptPauseSound();
+void livescriptResumeSound();
+
 // the script running (NULL: none), for its tasks' checks
 executable *livescriptRunning();
 // from one of the script's tasks: a 1 ms sleep every 50 ms of its work
