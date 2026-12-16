@@ -7,6 +7,7 @@
 // (sbrk), stdio, errno, locale -- is defined here instead, as SolarOS's Lua
 // module does, so the ELF imports nothing but solar_os_native_host_v1() and
 // the few C functions the host exports (memcpy, strlen, setjmp...).
+#include "solar_os_native_synth_abi.h"
 #include "script_tasks.h"
 #include "livescript.h"
 #include "solar_os_native_shell_io_abi.h"
@@ -70,6 +71,8 @@ bool livescriptConnect()
                                                   THROUGH(solar_os_native_net_api_v1_t, close));
     ls.wifi = service<solar_os_native_wifi_api_v1_t>(SOLAR_OS_NATIVE_WIFI_SERVICE, SOLAR_OS_NATIVE_WIFI_ABI,
                                                     THROUGH(solar_os_native_wifi_api_v1_t, status));
+    ls.voice = service<solar_os_native_voice_api_v1_t>(SOLAR_OS_NATIVE_VOICE_SERVICE, SOLAR_OS_NATIVE_VOICE_ABI,
+                                                      THROUGH(solar_os_native_voice_api_v1_t, all_notes_off));
     ls.lease = service<solar_os_native_display_lease_api_v1_t>(SOLAR_OS_NATIVE_DISPLAY_LEASE_SERVICE,
                                                               SOLAR_OS_NATIVE_DISPLAY_LEASE_ABI,
                                                               THROUGH(solar_os_native_display_lease_api_v1_t, close));

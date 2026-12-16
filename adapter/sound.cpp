@@ -1,0 +1,475 @@
+// Sound for scripts, on SolarOS's synthesizer (the audio.voice service: 8
+// voices sharing one sound, played by frequency):
+//
+//   synthWave(w)                      0 square, 1 triangle, 2 saw, 3 sine, 4 noise
+//   synthEnvelope(a, d, s, r)         attack, decay, release in ms; sustain in %
+//   synthFilter(cutoffHz, resonance)  a low-pass filter (resonance in %)
+//   noteOn(note, velocity)            a MIDI note (60: middle C), velocity 1..127
+//   noteOff(note), allNotesOff()
+//   playMusic(tune, loop)             an MML tune, played in the background
+//   stopMusic(), musicPlaying()
+//
+// playMusic() copies the tune and plays it on a worker of the thread service,
+// while the script goes on (animation...). MML: up to 4 parts separated by
+// ';', played together. In a part: notes c d e f g a b (+ or # sharp, -
+// flat), each with an optional length (4: a quarter, 8: an eighth...) and
+// dots; r a rest; o4 the octave, < and > one down and up; l8 the length of
+// the notes that give none; t120 the tempo (quarters a minute); v100 the
+// velocity (1..127); n60 a note by its number. Spaces are ignored.
+//
+// The voice service lets one caller at a time hold its session: every call
+// goes through a mutex, so that main(), the script's tasks and the player
+// share it. The music stops, and every note, when the script ends.
+#include "livescript.h"
+#include "binding.h"
+#include "solar_os_native_synth_abi.h"
+#include <math.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define HAS(api, field) \
+    ((api) != NULL && (api)->struct_size >= offsetof(__typeof__(*(api)), field) + sizeof((api)->field) && \
+     (api)->field != NULL)
+
+void livescriptStopIfRequested();
+
+static const solar_os_native_voice_api_v1_t *voice = NULL;
+static solar_os_native_handle_t session = 0;
+static void *voiceMutex = NULL;
+static bool said = false;
+static solar_os_synth_voice_config_t patch;
+static bool patchRead = false;
+
+static void voiceLock()
+{
+    if (voiceMutex != NULL)
+        (void)ls.thread->mutex_lock(voiceMutex);
+}
+
+static void voiceUnlock()
+{
+    if (voiceMutex != NULL)
+        (void)ls.thread->mutex_unlock(voiceMutex);
+}
+
+// the session, opened at the first sound (under the lock)
+static bool voiceReady()
+{
+    if (session != 0)
+        return true;
+    if (voice == NULL)
+    {
+        if (!said)
+        {
+            said = true;
+            printf("sound: this firmware has no synthesizer (audio.voice)\r\n");
+        }
+        return false;
+    }
+    int r = voice->open(&session);
+    if (r != 0)
+    {
+        session = 0;
+        if (!said)
+        {
+            said = true;
+            printf("sound: the synthesizer is busy or off (%d)\r\n", r);
+        }
+        return false;
+    }
+    if (!patchRead)
+    {
+        // the synthesizer's defaults, then its sound in use if it says
+        patch.waveform = SOLAR_OS_SYNTH_WAVE_SQUARE;
+        patch.attack_ms = SOLAR_OS_SYNTH_VOICE_DEFAULT_ATTACK_MS;
+        patch.decay_ms = SOLAR_OS_SYNTH_VOICE_DEFAULT_DECAY_MS;
+        patch.sustain_percent = SOLAR_OS_SYNTH_VOICE_DEFAULT_SUSTAIN_PERCENT;
+        patch.release_ms = SOLAR_OS_SYNTH_VOICE_DEFAULT_RELEASE_MS;
+        patch.oscillator2.waveform = SOLAR_OS_SYNTH_WAVE_SQUARE;
+        patch.filter.cutoff_hz = SOLAR_OS_SYNTH_VOICE_DEFAULT_FILTER_CUTOFF_HZ;
+        patch.filter.decay_ms = SOLAR_OS_SYNTH_VOICE_DEFAULT_FILTER_DECAY_MS;
+        patch.filter.attack_ms = SOLAR_OS_SYNTH_VOICE_DEFAULT_FILTER_ATTACK_MS;
+        patch.filter.release_ms = SOLAR_OS_SYNTH_VOICE_DEFAULT_FILTER_RELEASE_MS;
+    }
+    if (!patchRead && HAS(voice, status))
+    {
+        solar_os_synth_voice_status_t status;
+        memset(&status, 0, sizeof(status));
+        if (voice->status(&status) == 0 && status.config.sustain_percent + status.config.attack_ms > 0)
+            patch = status.config;
+    }
+    patchRead = true;
+    return true;
+}
+
+// 440 Hz is note 69; the voices go from 20 to 8000 Hz
+static uint32_t noteHz(int note)
+{
+    float hz = 440.0f * powf(2.0f, (float)(note - 69) / 12.0f);
+    if (hz < SOLAR_OS_SYNTH_VOICE_FREQUENCY_MIN_HZ)
+        hz = SOLAR_OS_SYNTH_VOICE_FREQUENCY_MIN_HZ;
+    if (hz > SOLAR_OS_SYNTH_VOICE_FREQUENCY_MAX_HZ)
+        hz = SOLAR_OS_SYNTH_VOICE_FREQUENCY_MAX_HZ;
+    return (uint32_t)(hz + 0.5f);
+}
+
+static void applyPatch()
+{
+    if (voiceReady())
+        (void)voice->configure(session, &patch);
+}
+
+static void scriptSynthWave(int w)
+{
+    voiceLock();
+    if (voiceReady())
+    {
+        patch.waveform = (solar_os_synth_waveform_t)(w >= 0 && w <= 4 ? w : 0);
+        applyPatch();
+    }
+    voiceUnlock();
+}
+
+static void scriptSynthEnvelope(int attack, int decay, int sustain, int release)
+{
+    voiceLock();
+    if (voiceReady())
+    {
+        const int maxMs = SOLAR_OS_SYNTH_VOICE_ENVELOPE_MAX_MS;
+        patch.attack_ms = (uint32_t)(attack < 0 ? 0 : attack > maxMs ? maxMs : attack);
+        patch.decay_ms = (uint32_t)(decay < 0 ? 0 : decay > maxMs ? maxMs : decay);
+        patch.sustain_percent = (uint8_t)(sustain < 0 ? 0 : sustain > 100 ? 100 : sustain);
+        patch.release_ms = (uint32_t)(release < 0 ? 0 : release > maxMs ? maxMs : release);
+        applyPatch();
+    }
+    voiceUnlock();
+}
+
+static void scriptSynthFilter(int cutoff, int resonance)
+{
+    voiceLock();
+    if (voiceReady())
+    {
+        if (cutoff < (int)SOLAR_OS_SYNTH_VOICE_FILTER_CUTOFF_MIN_HZ)
+            cutoff = SOLAR_OS_SYNTH_VOICE_FILTER_CUTOFF_MIN_HZ;
+        if (cutoff > (int)SOLAR_OS_SYNTH_VOICE_FILTER_CUTOFF_MAX_HZ)
+            cutoff = SOLAR_OS_SYNTH_VOICE_FILTER_CUTOFF_MAX_HZ;
+        patch.filter.cutoff_hz = (uint32_t)cutoff;
+        patch.filter.resonance_percent = (uint8_t)(resonance < 0 ? 0 : resonance > 100 ? 100 : resonance);
+        applyPatch();
+    }
+    voiceUnlock();
+}
+
+static void noteOnLocked(int note, int velocity)
+{
+    if (velocity < 1)
+        velocity = 1;
+    if (velocity > 127)
+        velocity = 127;
+    if (voiceReady())
+        (void)voice->note_on(session, noteHz(note), (uint8_t)velocity);
+}
+
+static void noteOffLocked(int note)
+{
+    if (voiceReady())
+        (void)voice->note_off(session, noteHz(note));
+}
+
+static void scriptNoteOn(int note, int velocity)
+{
+    voiceLock();
+    noteOnLocked(note, velocity);
+    voiceUnlock();
+}
+
+static void scriptNoteOff(int note)
+{
+    voiceLock();
+    noteOffLocked(note);
+    voiceUnlock();
+}
+
+static void scriptAllNotesOff()
+{
+    voiceLock();
+    if (session != 0)
+        (void)voice->all_notes_off(session);
+    voiceUnlock();
+}
+
+// ---- the background player ----
+
+#define MUSIC_PARTS 4
+
+namespace
+{
+struct Part
+{
+    const char *p;       // where it reads
+    int64_t nextUs;      // when its next event is due
+    int octave, length, tempo, velocity;
+    int sounding;        // the note it plays, or -1
+    int64_t offUs;       // when that note ends
+    bool done;
+};
+} // namespace
+
+static char *tune = NULL;
+static bool loopTune = false;
+static void *worker = NULL;
+static volatile int playing = 0;
+static volatile int stopping = 0;
+static Part parts[MUSIC_PARTS];
+static int partCount = 0;
+
+static int readNumber(const char **p, int fallback)
+{
+    if (**p < '0' || **p > '9')
+        return fallback;
+    int n = 0;
+    while (**p >= '0' && **p <= '9')
+        n = n * 10 + (*(*p)++ - '0');
+    return n;
+}
+
+// a note's (or rest's) length in microseconds: its number, then its dots
+static int64_t lengthUs(Part *part, const char **p)
+{
+    int length = readNumber(p, part->length);
+    if (length < 1)
+        length = 1;
+    // a whole note is 4 quarters; a quarter is 60 s / tempo
+    int64_t us = (int64_t)240000000 / ((int64_t)part->tempo * length);
+    int64_t add = us / 2;
+    while (**p == '.')
+    {
+        (*p)++;
+        us += add;
+        add /= 2;
+    }
+    return us;
+}
+
+static void startParts()
+{
+    const int64_t now = (int64_t)ls.time->now_us();
+    partCount = 0;
+    const char *p = tune;
+    while (p != NULL && partCount < MUSIC_PARTS)
+    {
+        Part *part = &parts[partCount++];
+        part->p = p;
+        part->nextUs = now;
+        part->octave = 4;
+        part->length = 4;
+        part->tempo = 120;
+        part->velocity = 100;
+        part->sounding = -1;
+        part->done = false;
+        p = strchr(p, ';');
+        if (p != NULL)
+            p++;
+    }
+}
+
+// the part's events due now: notes off and on, settings; then when its next
+static void stepPart(Part *part, int64_t now)
+{
+    static const int semitone[7] = {9, 11, 0, 2, 4, 5, 7}; // a b c d e f g
+    if (part->sounding >= 0 && now >= part->offUs)
+    {
+        noteOffLocked(part->sounding);
+        part->sounding = -1;
+    }
+    while (!part->done && now >= part->nextUs)
+    {
+        char c = *part->p;
+        if (c == 0 || c == ';')
+        {
+            part->done = true;
+            break;
+        }
+        part->p++;
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c - 'A' + 'a');
+        if ((c >= 'a' && c <= 'g') || c == 'n')
+        {
+            int note;
+            if (c == 'n')
+                note = readNumber(&part->p, 60);
+            else
+            {
+                note = (part->octave + 1) * 12 + semitone[c - 'a'];
+                while (*part->p == '+' || *part->p == '#' || *part->p == '-')
+                    note += *part->p++ == '-' ? -1 : 1;
+            }
+            const int64_t us = lengthUs(part, &part->p);
+            if (part->sounding >= 0)
+                noteOffLocked(part->sounding);
+            noteOnLocked(note, part->velocity);
+            part->sounding = note;
+            // held for 7/8 of its length: the same note twice is heard twice
+            part->offUs = part->nextUs + us * 7 / 8;
+            part->nextUs += us;
+        }
+        else if (c == 'r' || c == 'p')
+            part->nextUs += lengthUs(part, &part->p);
+        else if (c == 'o')
+            part->octave = readNumber(&part->p, 4);
+        else if (c == '<')
+            part->octave--;
+        else if (c == '>')
+            part->octave++;
+        else if (c == 'l')
+            part->length = readNumber(&part->p, 4);
+        else if (c == 't')
+        {
+            part->tempo = readNumber(&part->p, 120);
+            if (part->tempo < 20)
+                part->tempo = 20;
+        }
+        else if (c == 'v')
+            part->velocity = readNumber(&part->p, 100);
+        // anything else (spaces, |): skipped
+    }
+}
+
+static void player(void *arg)
+{
+    (void)arg;
+    do
+    {
+        startParts();
+        for (;;)
+        {
+            if (stopping)
+                break;
+            const int64_t now = (int64_t)ls.time->now_us();
+            bool allDone = true;
+            int64_t next = now + 20000;
+            voiceLock();
+            for (int i = 0; i < partCount; i++)
+            {
+                Part *part = &parts[i];
+                stepPart(part, now);
+                if (!part->done)
+                {
+                    allDone = false;
+                    if (part->nextUs < next)
+                        next = part->nextUs;
+                }
+                if (part->sounding >= 0 && part->offUs < next)
+                    next = part->offUs;
+            }
+            voiceUnlock();
+            bool sounding = false;
+            for (int i = 0; i < partCount; i++)
+                sounding = sounding || parts[i].sounding >= 0;
+            if (allDone && !sounding)
+                break;
+            const int64_t wait = next - (int64_t)ls.time->now_us();
+            ls.time->sleep_ms(wait > 1000 ? (uint32_t)(wait / 1000) : 1);
+        }
+    } while (loopTune && !stopping);
+    voiceLock();
+    for (int i = 0; i < partCount; i++)
+        if (parts[i].sounding >= 0)
+        {
+            noteOffLocked(parts[i].sounding);
+            parts[i].sounding = -1;
+        }
+    voiceUnlock();
+    playing = 0;
+}
+
+static void scriptStopMusic()
+{
+    if (worker == NULL)
+        return;
+    stopping = 1;
+    (void)ls.thread->worker_join(worker);
+    worker = NULL;
+    free(tune);
+    tune = NULL;
+    stopping = 0;
+}
+
+// playMusic(tune, loop): 0, or -1 (no synthesizer, no worker)
+static int scriptPlayMusic(const char *text, int loop)
+{
+    livescriptStopIfRequested();
+    scriptStopMusic(); // the one before
+    voiceLock();
+    const bool ready = voiceReady();
+    voiceUnlock();
+    if (!ready || text == NULL || !HAS(ls.thread, worker_start))
+        return -1;
+    tune = (char *)malloc(strlen(text) + 1);
+    if (tune == NULL)
+        return -1;
+    strcpy(tune, text);
+    loopTune = loop != 0;
+    playing = 1;
+    // core 0: the scripts draw on core 1 (startTaskOn(..., 1, ...))
+    if (ls.thread->worker_start(&worker, player, NULL, 4096, 0) != 0)
+    {
+        worker = NULL;
+        playing = 0;
+        free(tune);
+        tune = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+static int scriptMusicPlaying()
+{
+    livescriptStopIfRequested();
+    return playing;
+}
+
+// ---- installation ----
+
+void livescriptSoundBind()
+{
+    bindFunction((char *)"void", (char *)"synthWave", (char *)"int", (void *)scriptSynthWave);
+    bindFunction((char *)"void", (char *)"synthEnvelope", (char *)"int,int,int,int", (void *)scriptSynthEnvelope);
+    bindFunction((char *)"void", (char *)"synthFilter", (char *)"int,int", (void *)scriptSynthFilter);
+    bindFunction((char *)"void", (char *)"noteOn", (char *)"int,int", (void *)scriptNoteOn);
+    bindFunction((char *)"void", (char *)"noteOff", (char *)"int", (void *)scriptNoteOff);
+    bindFunction((char *)"void", (char *)"allNotesOff", NULL, (void *)scriptAllNotesOff);
+    bindFunction((char *)"int", (char *)"playMusic", (char *)"char*,int", (void *)scriptPlayMusic);
+    bindFunction((char *)"void", (char *)"stopMusic", NULL, (void *)scriptStopMusic);
+    bindFunction((char *)"int", (char *)"musicPlaying", NULL, (void *)scriptMusicPlaying);
+}
+
+void livescriptSoundBegin(const void *voiceApi)
+{
+    voice = (const solar_os_native_voice_api_v1_t *)voiceApi;
+    session = 0;
+    said = false;
+    patchRead = false;
+    memset(&patch, 0, sizeof(patch));
+    if (voiceMutex == NULL && HAS(ls.thread, mutex_create) && ls.thread->mutex_create(&voiceMutex, 0) != 0)
+        voiceMutex = NULL;
+}
+
+// the script is over: the music, every note, the session
+void livescriptSoundEnd()
+{
+    scriptStopMusic();
+    if (session != 0)
+    {
+        (void)voice->all_notes_off(session);
+        (void)voice->close(session);
+        session = 0;
+    }
+    if (voiceMutex != NULL)
+    {
+        (void)ls.thread->mutex_destroy(voiceMutex);
+        voiceMutex = NULL;
+    }
+}
