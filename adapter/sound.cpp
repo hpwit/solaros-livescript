@@ -40,6 +40,8 @@ static void *voiceMutex = NULL;
 static bool said = false;
 static solar_os_synth_voice_config_t patch;
 static bool patchRead = false;
+static constexpr int MIDI_NOTES = 128;
+static uint8_t manualNotes[MIDI_NOTES];
 
 static bool voiceLock()
 {
@@ -102,6 +104,11 @@ static bool voiceReady()
 }
 
 // 440 Hz is note 69; the voices go from 20 to 8000 Hz
+static int midiNote(int64_t note)
+{
+    return note < 0 ? 0 : note >= MIDI_NOTES ? MIDI_NOTES - 1 : (int)note;
+}
+
 static uint32_t noteHz(int note)
 {
     float hz = 440.0f * powf(2.0f, (float)(note - 69) / 12.0f);
@@ -166,48 +173,14 @@ static void scriptSynthFilter(int cutoff, int resonance)
     voiceUnlock();
 }
 
-static void noteOnLocked(int note, int velocity)
+static uint8_t noteVelocity(int velocity)
 {
-    if (velocity < 1)
-        velocity = 1;
-    if (velocity > 127)
-        velocity = 127;
-    if (voiceReady())
-        (void)voice->note_on(session, noteHz(note), (uint8_t)velocity);
+    return (uint8_t)(velocity < 1 ? 1 : velocity > 127 ? 127 : velocity);
 }
 
-static void noteOffLocked(int note)
+static bool noteOnLocked(uint32_t frequency, uint8_t velocity)
 {
-    if (voiceReady())
-        (void)voice->note_off(session, noteHz(note));
-}
-
-static void scriptNoteOn(int note, int velocity)
-{
-    livescriptStopIfRequested();
-    if (!voiceLock())
-        return;
-    noteOnLocked(note, velocity);
-    voiceUnlock();
-}
-
-static void scriptNoteOff(int note)
-{
-    livescriptStopIfRequested();
-    if (!voiceLock())
-        return;
-    noteOffLocked(note);
-    voiceUnlock();
-}
-
-static void scriptAllNotesOff()
-{
-    livescriptStopIfRequested();
-    if (!voiceLock())
-        return;
-    if (session != 0)
-        (void)voice->all_notes_off(session);
-    voiceUnlock();
+    return voiceReady() && voice->note_on(session, frequency, velocity) == 0;
 }
 
 // ---- the background player ----
@@ -224,7 +197,7 @@ struct Part
     int tempo = 120;
     int velocity = 100;
     int64_t nextUs = 0;
-    int sounding = -1;
+    uint32_t soundingHz = 0;
     int64_t offUs = 0;
     bool done = false;
 };
@@ -239,6 +212,65 @@ static bool playing = false;
 static bool stopping = false;
 static Part parts[MUSIC_PARTS];
 static int partCount = 0;
+
+// The service has one voice per frequency. Another part or a manual note
+// can still hold it after this caller releases it.
+static void releasePitchLocked(uint32_t frequency)
+{
+    if (session == 0)
+        return;
+    for (int i = 0; i < partCount; i++)
+        if (parts[i].soundingHz == frequency)
+            return;
+    for (int note = 0; note < MIDI_NOTES; note++)
+        if (manualNotes[note] != 0 && noteHz(note) == frequency)
+            return;
+    (void)voice->note_off(session, frequency);
+}
+
+static void releasePartLocked(Part *part)
+{
+    const uint32_t frequency = part->soundingHz;
+    part->soundingHz = 0;
+    if (frequency != 0)
+        releasePitchLocked(frequency);
+}
+
+static void scriptNoteOn(int note, int velocity)
+{
+    livescriptStopIfRequested();
+    if (!voiceLock())
+        return;
+    const int midi = midiNote(note);
+    const uint8_t level = noteVelocity(velocity);
+    if (noteOnLocked(noteHz(midi), level))
+        manualNotes[midi] = level;
+    voiceUnlock();
+}
+
+static void scriptNoteOff(int note)
+{
+    livescriptStopIfRequested();
+    if (!voiceLock())
+        return;
+    const int midi = midiNote(note);
+    manualNotes[midi] = 0;
+    releasePitchLocked(noteHz(midi));
+    voiceUnlock();
+}
+
+static void scriptAllNotesOff()
+{
+    livescriptStopIfRequested();
+    if (!voiceLock())
+        return;
+    memset(manualNotes, 0, sizeof(manualNotes));
+    for (int i = 0; i < partCount; i++)
+        parts[i].soundingHz = 0;
+    if (session != 0)
+        (void)voice->all_notes_off(session);
+    voiceUnlock();
+}
 
 static int readNumber(const char **p, int fallback)
 {
@@ -308,7 +340,7 @@ static int64_t readEvent(Part *part, int *note)
                 while (*part->p == '+' || *part->p == '#' || *part->p == '-')
                     midi += *part->p++ == '-' ? -1 : 1;
             }
-            *note = midi < 0 ? 0 : midi > 127 ? 127 : (int)midi;
+            *note = midiNote(midi);
             return lengthUs(part, &part->p);
         }
         if (c == 'r' || c == 'p')
@@ -352,11 +384,8 @@ static bool hasTimedEvents(const char *text)
 
 static void stepPart(Part *part, int64_t now)
 {
-    if (part->sounding >= 0 && now >= part->offUs)
-    {
-        noteOffLocked(part->sounding);
-        part->sounding = -1;
-    }
+    if (part->soundingHz != 0 && now >= part->offUs)
+        releasePartLocked(part);
     while (!part->done && now >= part->nextUs)
     {
         int note;
@@ -368,12 +397,14 @@ static void stepPart(Part *part, int64_t now)
         }
         if (note >= 0)
         {
-            if (part->sounding >= 0)
-                noteOffLocked(part->sounding);
-            noteOnLocked(note, part->velocity);
-            part->sounding = note;
-            // held for 7/8 of its length: the same note twice is heard twice
-            part->offUs = part->nextUs + us * 7 / 8;
+            releasePartLocked(part);
+            const uint32_t frequency = noteHz(note);
+            if (noteOnLocked(frequency, noteVelocity(part->velocity)))
+            {
+                part->soundingHz = frequency;
+                // held for 7/8 of its length: the same note twice is heard twice
+                part->offUs = part->nextUs + us * 7 / 8;
+            }
         }
         part->nextUs += us;
     }
@@ -384,13 +415,17 @@ static void player(void *arg)
     (void)arg;
     do
     {
+        if (!voiceLock())
+            break;
         startParts();
+        voiceUnlock();
         for (;;)
         {
             if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
                 break;
             const int64_t now = (int64_t)ls.time->now_us();
             bool allDone = true;
+            bool sounding = false;
             int64_t next = now + 20000;
             if (!voiceLock())
             {
@@ -407,13 +442,14 @@ static void player(void *arg)
                     if (part->nextUs < next)
                         next = part->nextUs;
                 }
-                if (part->sounding >= 0 && part->offUs < next)
-                    next = part->offUs;
+                if (part->soundingHz != 0)
+                {
+                    sounding = true;
+                    if (part->offUs < next)
+                        next = part->offUs;
+                }
             }
             voiceUnlock();
-            bool sounding = false;
-            for (int i = 0; i < partCount; i++)
-                sounding = sounding || parts[i].sounding >= 0;
             if (allDone && !sounding)
                 break;
             const int64_t wait = next - (int64_t)ls.time->now_us();
@@ -425,11 +461,7 @@ static void player(void *arg)
     if (voiceLock())
     {
         for (int i = 0; i < partCount; i++)
-            if (parts[i].sounding >= 0)
-            {
-                noteOffLocked(parts[i].sounding);
-                parts[i].sounding = -1;
-            }
+            releasePartLocked(&parts[i]);
         voiceUnlock();
     }
     __atomic_store_n(&playing, false, __ATOMIC_RELEASE);
@@ -536,6 +568,8 @@ void livescriptSoundBegin(const void *voiceApi)
     said = false;
     patchRead = false;
     memset(&patch, 0, sizeof(patch));
+    memset(manualNotes, 0, sizeof(manualNotes));
+    partCount = 0;
     if (!HAS(ls.thread, mutex_create) || !HAS(ls.thread, mutex_lock) ||
         !HAS(ls.thread, mutex_unlock) || !HAS(ls.thread, mutex_destroy))
         return;
