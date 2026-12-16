@@ -14,6 +14,8 @@
 #include "solar_os_native_service_abi.h"
 #include "solar_os_native_storage_abi.h"
 #include "solar_os_native_thread_abi.h"
+#include "solar_os_native_net_abi.h"
+#include "solar_os_native_wifi_abi.h"
 #include "solar_os_native_time_abi.h"
 #include "solar_os_native_code_abi.h"
 #include "solar_os_native_framebuffer_abi.h"
@@ -26,7 +28,9 @@ struct LiveScriptHost
     const solar_os_native_time_api_v1_t *time;
     const solar_os_native_storage_api_v1_t *storage;    // files, the shell's directory, Ctrl+C
     const solar_os_native_foreground_api_v1_t *foreground; // display-session input and cancellation
-    const solar_os_native_thread_api_v1_t *thread;      // optional: a worker with its own stack
+    const solar_os_native_thread_api_v1_t *thread;      // optional: a worker with its own stack, the script's tasks
+    const solar_os_native_net_api_v1_t *net;            // optional: the script's sockets (netConnect()...)
+    const solar_os_native_wifi_api_v1_t *wifi;          // optional: the board's address (netLocalIP())
     const solar_os_native_display_lease_api_v1_t *lease; // optional: borrowing the screen
     const solar_os_native_gfx_api_v1_t *gfx;            // optional: drawing on it
     const solar_os_native_input_api_v1_t *input;        // optional: the keyboard
@@ -39,6 +43,23 @@ extern LiveScriptHost ls;
 // Looks the services up; false (with a message written) when a required one
 // is missing.
 bool livescriptConnect();
+
+struct executable;
+
+// The module's own lock, for what the script's tasks share with main():
+// the heap's list of blocks, the output buffer. Held only briefly.
+void livescriptLock();
+void livescriptUnlock();
+
+// The script's tasks and network on SolarOS's thread and net services
+// (ports.cpp): installed once; begin/end around each run.
+void livescriptPortsInstall();
+void livescriptPortsBegin();
+void livescriptPortsEnd();
+// the script running (NULL: none), for its tasks' checks
+executable *livescriptRunning();
+// from one of the script's tasks: a 1 ms sleep every 50 ms of its work
+void livescriptTaskCooperate();
 
 // Text to the terminal of the shell that started the command. From the
 // worker, it waits in a buffer the command's own task empties with

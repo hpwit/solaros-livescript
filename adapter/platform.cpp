@@ -7,6 +7,7 @@
 // (sbrk), stdio, errno, locale -- is defined here instead, as SolarOS's Lua
 // module does, so the ELF imports nothing but solar_os_native_host_v1() and
 // the few C functions the host exports (memcpy, strlen, setjmp...).
+#include "script_tasks.h"
 #include "livescript.h"
 #include "solar_os_native_shell_io_abi.h"
 
@@ -29,6 +30,8 @@
 
 LiveScriptHost ls;
 static const solar_os_native_shell_io_api_v1_t *shellIO;
+// the module's lock (livescriptLock()): the thread service's mutex
+static void *moduleMutex = NULL;
 static solar_os_shell_io_t *shellChannel;
 static int progressColumns = LIVESCRIPT_MAX_PROGRESS_COLUMNS;
 
@@ -63,6 +66,10 @@ bool livescriptConnect()
         SOLAR_OS_NATIVE_FOREGROUND_ABI, THROUGH(solar_os_native_foreground_api_v1_t, console_gfx_release));
     ls.thread = service<solar_os_native_thread_api_v1_t>(SOLAR_OS_NATIVE_THREAD_SERVICE, SOLAR_OS_NATIVE_THREAD_ABI,
                                                         THROUGH(solar_os_native_thread_api_v1_t, worker_join));
+    ls.net = service<solar_os_native_net_api_v1_t>(SOLAR_OS_NATIVE_NET_SERVICE, SOLAR_OS_NATIVE_NET_ABI,
+                                                  THROUGH(solar_os_native_net_api_v1_t, status));
+    ls.wifi = service<solar_os_native_wifi_api_v1_t>(SOLAR_OS_NATIVE_WIFI_SERVICE, SOLAR_OS_NATIVE_WIFI_ABI,
+                                                    THROUGH(solar_os_native_wifi_api_v1_t, status));
     ls.lease = service<solar_os_native_display_lease_api_v1_t>(SOLAR_OS_NATIVE_DISPLAY_LEASE_SERVICE,
                                                               SOLAR_OS_NATIVE_DISPLAY_LEASE_ABI,
                                                               THROUGH(solar_os_native_display_lease_api_v1_t, close));
@@ -78,6 +85,8 @@ bool livescriptConnect()
     shellIO = service<solar_os_native_shell_io_api_v1_t>(SOLAR_OS_NATIVE_SHELL_IO_SERVICE,
                                                          SOLAR_OS_NATIVE_SHELL_IO_ABI,
                                                          THROUGH(solar_os_native_shell_io_api_v1_t, flush));
+    if (HAS(ls.thread, mutex_create) && ls.thread->mutex_create(&moduleMutex, 1) != 0)
+        moduleMutex = NULL;
     shellChannel = HAS(shellIO, current) ? shellIO->current() : NULL;
     if (shellChannel != NULL && HAS(shellIO, cols))
     {
@@ -149,9 +158,12 @@ static void flushProgress()
 
 void livescriptWrite(const char *text, size_t length)
 {
+    // the script's tasks print too: one writer at a time in the buffer
+    livescriptLock();
     if (length > 0)
         livescriptProgressEnd();
     writeOut(text, length);
+    livescriptUnlock();
 }
 
 int livescriptProgressColumns() { return progressColumns; }
@@ -208,6 +220,26 @@ bool livescriptStopRequested()
     return ls.storage != NULL && ls.storage->stop_requested(ls.storage->context);
 }
 
+// ---- the module's lock ----
+//
+// The script's tasks (ports.cpp) run alongside main(): the heap's list and
+// the output buffer are taken under this lock, held for a few instructions.
+// The thread service's recursive mutex (made when the module connects): its
+// memory is the service's; an atomic word in the module's PSRAM would not
+// do on the ESP32-S3. No thread service: no tasks, nothing to lock.
+
+void livescriptLock()
+{
+    if (moduleMutex != NULL)
+        (void)ls.thread->mutex_lock(moduleMutex);
+}
+
+void livescriptUnlock()
+{
+    if (moduleMutex != NULL)
+        (void)ls.thread->mutex_unlock(moduleMutex);
+}
+
 // ---- the heap ----
 //
 // Every block carries a header linking it into a list, so that whatever the
@@ -232,10 +264,12 @@ static void *blockAlloc(size_t size)
         return NULL;
     b->size = size;
     b->magic = BLOCK_MAGIC;
+    livescriptLock();
     b->next = blocks.next;
     b->prev = &blocks;
     blocks.next->prev = b;
     blocks.next = b;
+    livescriptUnlock();
     return b + 1;
 }
 
@@ -252,9 +286,11 @@ static void blockFree(void *p)
     if (p == NULL)
         return;
     Block *b = blockOf(p);
+    livescriptLock();
     b->prev->next = b->next;
     b->next->prev = b->prev;
     b->magic = 0;
+    livescriptUnlock();
     ls.memory->free(b);
 }
 
@@ -403,6 +439,12 @@ void livescriptRelease()
     // whatever is left: the module goes, its blocks with it
     while (blocks.next != &blocks)
         blockFree(blocks.next + 1);
+    // the service asks: its mutexes destroyed before the module unloads
+    if (moduleMutex != NULL)
+    {
+        (void)ls.thread->mutex_destroy(moduleMutex);
+        moduleMutex = NULL;
+    }
 }
 
 // ---- stdio and the rest of the C library ----
@@ -603,33 +645,50 @@ static executable *running = NULL;
 static bool interrupted = false;
 
 void livescriptSetRunning(executable *ex) { running = ex; }
+executable *livescriptRunning() { return running; }
 bool livescriptInterrupted() { return interrupted; }
 
+// `running` stays set until the run is over: the script's tasks, asked to
+// stop when main() is, still find their own unwind point through it.
 void livescriptStopIfRequested()
 {
-    if (running == NULL || running->runtimeUnwind == NULL)
+    executable *ex = running;
+    if (ex == NULL)
+        return;
+    if (scriptInTask(ex))
+    {
+        // one of the script's tasks (startTask()): it ends when asked
+        // (stopTask(), the end of main()) or once main() was stopped. The
+        // foreground's calls are main()'s thread's only.
+        void *unwind = scriptCurrentUnwind(ex);
+        if (unwind != NULL && (interrupted || scriptTaskStopRequested(ex)))
+            longjmp(*(jmp_buf *)unwind, 1);
+        // as the foreground's cooperate() does for main(): a task's loop
+        // gives its core back now and then (the idle task, the watchdog)
+        livescriptTaskCooperate();
+        return;
+    }
+    if (ex->runtimeUnwind == NULL)
         return;
     if (ls.foreground != NULL)
         solar_os_native_foreground_cooperate(ls.foreground);
     if (livescriptStopRequested() || livescriptPollKeyboard())
     {
-        executable *ex = running;
-        running = NULL;
         interrupted = true;
         livescriptPrint("\nlivescript: stopped\n");
-        // back to the execute() that started it, as a failed safe_mode check
+        // back to the execute() that started it, as a failed safe_mode
+        // check; the script's tasks are stopped there
         longjmp(*(jmp_buf *)ex->runtimeUnwind, 1);
     }
 }
 
+// a fatal error in a host function: back out of what the current thread
+// runs of the script (main(), or one of its tasks)
 void livescriptAbort()
 {
-    if (running != NULL && running->runtimeUnwind != NULL)
-    {
-        executable *ex = running;
-        running = NULL;
-        longjmp(*(jmp_buf *)ex->runtimeUnwind, 1);
-    }
+    void *unwind = running != NULL ? scriptCurrentUnwind(running) : NULL;
+    if (unwind != NULL)
+        longjmp(*(jmp_buf *)unwind, 1);
 }
 
 bool livescriptCodePublished(bool reset)
