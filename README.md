@@ -228,7 +228,7 @@ sound, on the board's default audio output.
 
 - **MML**: up to 4 parts separated by `;`, played together. In a part: notes `c d e f g a b` (`+` or `#` sharp, `-` flat), each with an optional length (`4` a quarter, `8` an eighth...) and dots; `r` a rest; `o4` the octave, `<` and `>` one down and up; `l8` the length of the notes that give none; `t120` the tempo (quarters a minute); `v100` the velocity; `n60` a note by its number.
 - If a later note cannot play, for example when the audio output is busy after an opening rest, the player reports the error in the shell and `musicPlaying()` returns 0.
-- The tune is copied and played on a worker of the thread service, pinned to core 0; a script that draws on core 1 (`startTaskOn(..., 1, ...)`) leaves that core to the drawing. The music, and every note, stop when the script ends.
+- The tune is copied and played on a worker of the thread service, pinned to core 0. On firmware with LiveScript foreground suspend, switching away pauses the tune and releases the audio output. Returning resumes the tune and any held notes. The music and every note stop when the script ends.
 - The language does not join string literals: a tune is one literal (or a `char *` global).
 
 [music3d.sc](examples/music3d.sc) turns a shaded torus over a starfield while three parts (melody, bass, arpeggio) play in the background. The drawing is a task on core 1, at half the screen's size, shown enlarged by `presentCanvas()`.

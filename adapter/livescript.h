@@ -63,6 +63,8 @@ void livescriptPortsEnd();
 void livescriptSoundBind();
 void livescriptSoundBegin(const void *voiceApi);
 void livescriptSoundEnd();
+int livescriptPauseSound();
+void livescriptResumeSound();
 
 // the script running (NULL: none), for its tasks' checks
 executable *livescriptRunning();

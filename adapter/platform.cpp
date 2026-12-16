@@ -673,9 +673,15 @@ static void livescriptSuspendIfRequested()
     if (result == 0)
     {
         __atomic_store_n(&foregroundPaused, true, __ATOMIC_RELEASE);
-        result = fg->suspend();
+        result = livescriptPauseSound();
+        if (result == 0)
+            result = fg->suspend();
         if (result == 0 && !fg->stop_requested())
+        {
             result = livescriptResumeDisplay();
+            if (result == 0)
+                livescriptResumeSound();
+        }
         __atomic_store_n(&foregroundPaused, false, __ATOMIC_RELEASE);
     }
     if (result != 0)

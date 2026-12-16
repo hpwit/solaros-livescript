@@ -40,6 +40,9 @@ static void *voiceMutex = NULL;
 static bool said = false;
 static solar_os_synth_voice_config_t patch;
 static bool patchRead = false;
+static bool patchNeedsRestore = false;
+static bool soundPaused = false;
+static int64_t pausedAt = 0;
 static constexpr int MIDI_NOTES = 128;
 static uint8_t manualNotes[MIDI_NOTES];
 
@@ -54,7 +57,7 @@ static void voiceUnlock()
 }
 
 // the session, opened at the first sound (under the lock)
-static bool voiceReady()
+static bool openVoiceLocked()
 {
     if (session != 0)
         return true;
@@ -101,6 +104,31 @@ static bool voiceReady()
     }
     patchRead = true;
     return true;
+}
+
+static bool voiceReady()
+{
+    if (soundPaused || !openVoiceLocked())
+        return false;
+    if (patchNeedsRestore)
+    {
+        if (voice->configure(session, &patch) != 0)
+            return false;
+        patchNeedsRestore = false;
+    }
+    return true;
+}
+
+static int closeVoiceLocked()
+{
+    if (session == 0)
+        return 0;
+    const int result = voice->close(session);
+    if (result != 0 && result != SOLAR_OS_NATIVE_ERROR_NOT_FOUND)
+        return result;
+    session = 0;
+    patchNeedsRestore = patchRead;
+    return 0;
 }
 
 // 440 Hz is note 69; the voices go from 20 to 8000 Hz
@@ -450,6 +478,12 @@ static void player(void *arg)
             voiceUnlock();
             break;
         }
+        if (soundPaused)
+        {
+            voiceUnlock();
+            ls.time->sleep_ms(10);
+            continue;
+        }
         int64_t next;
         bool done;
         const int64_t now = ls.time->now_us();
@@ -588,6 +622,8 @@ void livescriptSoundBegin(const void *voiceApi)
     session = 0;
     said = false;
     patchRead = false;
+    patchNeedsRestore = false;
+    soundPaused = false;
     memset(&patch, 0, sizeof(patch));
     memset(manualNotes, 0, sizeof(manualNotes));
     partCount = 0;
@@ -601,6 +637,59 @@ void livescriptSoundBegin(const void *voiceApi)
         playerMutex = NULL;
 }
 
+int livescriptPauseSound()
+{
+    if (voiceMutex == NULL)
+        return 0;
+    if (!voiceLock())
+        return SOLAR_OS_NATIVE_ERROR_FAILED;
+    soundPaused = true;
+    pausedAt = ls.time->now_us();
+    const int result = closeVoiceLocked();
+    voiceUnlock();
+    return result;
+}
+
+void livescriptResumeSound()
+{
+    if (!voiceLock())
+        return;
+    soundPaused = false;
+    int result = 0;
+    for (int midi = 0; result == 0 && midi < MIDI_NOTES; midi++)
+        if (manualNotes[midi] != 0)
+            result = noteOnLocked(noteHz(midi), manualNotes[midi]);
+    for (int i = 0; result == 0 && i < partCount; i++)
+        if (parts[i].soundingHz != 0)
+            result = noteOnLocked(parts[i].soundingHz, noteVelocity(parts[i].velocity));
+
+    if (result == 0)
+    {
+        // Keep the remaining time on held notes and rests when the session returns.
+        const int64_t elapsed = ls.time->now_us() - pausedAt;
+        for (int i = 0; i < partCount; i++)
+        {
+            parts[i].nextUs += elapsed;
+            parts[i].offUs += elapsed;
+        }
+    }
+    else
+    {
+        if (__atomic_load_n(&playing, __ATOMIC_ACQUIRE))
+            __atomic_store_n(&stopping, true, __ATOMIC_RELEASE);
+        memset(manualNotes, 0, sizeof(manualNotes));
+        for (int i = 0; i < partCount; i++)
+            parts[i].soundingHz = 0;
+        if (session != 0)
+        {
+            (void)voice->all_notes_off(session);
+            (void)closeVoiceLocked();
+        }
+        livescriptPrint("sound: could not resume note playback (%d)\r\n", result);
+    }
+    voiceUnlock();
+}
+
 // the script is over: the music, every note, the session
 void livescriptSoundEnd()
 {
@@ -609,8 +698,9 @@ void livescriptSoundEnd()
     if (session != 0)
     {
         (void)voice->all_notes_off(session);
-        (void)voice->close(session);
-        session = 0;
+        const int result = closeVoiceLocked();
+        if (result != 0)
+            livescriptPrint("sound: could not close the synthesizer (%d)\r\n", result);
     }
     if (voiceMutex != NULL)
     {
