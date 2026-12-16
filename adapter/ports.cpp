@@ -180,18 +180,30 @@ static bool netUsable(const char *what)
     return false;
 }
 
+static bool netChannelsUsable()
+{
+    return netContext != 0 && (ls.net->capabilities & SOLAR_OS_NATIVE_NET_CHANNELS) != 0 &&
+           HAS(ls.net, send) && HAS(ls.net, receive) && HAS(ls.net, channel_close);
+}
+
 static int netConnect(const char *host, int port, int tls, char *peer, int peerSize)
 {
     if (!netUsable(host))
         return -1;
+    const bool canConnect = tls
+        ? (ls.net->capabilities & SOLAR_OS_NATIVE_NET_TLS_CHANNELS) != 0 && HAS(ls.net, tls_connect)
+        : HAS(ls.net, tcp_connect);
+    if (!netChannelsUsable() || !canConnect)
+    {
+        printf("net: %s: this firmware has no %s channels\r\n", host, tls ? "TLS" : "TCP");
+        return -1;
+    }
     uint32_t channel = 0;
     netLock();
-    int r = tls ? (HAS(ls.net, tls_connect) ? ls.net->tls_connect(netContext, host, (uint16_t)port,
-                                                                   SCRIPT_NET_TLS_TIMEOUT_MS, &channel)
-                                            : -1)
+    int r = tls ? ls.net->tls_connect(netContext, host, (uint16_t)port, SCRIPT_NET_TLS_TIMEOUT_MS, &channel)
                 : ls.net->tcp_connect(netContext, host, (uint16_t)port, SCRIPT_NET_CONNECT_TIMEOUT_MS, &channel);
     // the peer: its address (TLS: its name, as on the ESP32)
-    if (r == 0 && (tls || ls.net->resolve(host, peer, (size_t)peerSize) != 0))
+    if (r == 0 && (tls || !HAS(ls.net, resolve) || ls.net->resolve(host, peer, (size_t)peerSize) != 0))
     {
         strncpy(peer, host, (size_t)peerSize - 1);
         peer[peerSize - 1] = 0;
@@ -210,6 +222,11 @@ static int netUdp(int localPort)
 {
     if (!netUsable("UDP"))
         return -1;
+    if (!netChannelsUsable() || !HAS(ls.net, udp_open))
+    {
+        printf("net: this firmware has no UDP channels\r\n");
+        return -1;
+    }
     uint32_t channel = 0;
     netLock();
     int r = ls.net->udp_open(netContext, (uint16_t)localPort, &channel);
@@ -288,7 +305,7 @@ static void netClose(int conn)
 
 static int netPing(const char *host, int timeoutMs)
 {
-    if (!netUsable(host) || (ls.net->capabilities & SOLAR_OS_NATIVE_NET_PING) == 0)
+    if (!netUsable(host) || !HAS(ls.net, ping) || (ls.net->capabilities & SOLAR_OS_NATIVE_NET_PING) == 0)
         return -1;
     solar_os_native_ping_options_v1_t options;
     memset(&options, 0, sizeof(options));
@@ -357,7 +374,7 @@ void livescriptPortsBegin()
     memset(channels, 0, sizeof(channels));
     if (netMutex == NULL && HAS(ls.thread, mutex_create) && ls.thread->mutex_create(&netMutex, 0) != 0)
         netMutex = NULL;
-    if (ls.net != NULL && netContext == 0 && ls.net->create("livescript", &netContext) != 0)
+    if (HAS(ls.net, create) && HAS(ls.net, close) && ls.net->create("livescript", &netContext) != 0)
         netContext = 0;
 }
 
@@ -365,7 +382,6 @@ void livescriptPortsEnd()
 {
     if (ls.net != NULL && netContext != 0)
     {
-        (void)ls.net->close_all(netContext);
         (void)ls.net->close(netContext);
         netContext = 0;
     }

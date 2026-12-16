@@ -186,7 +186,9 @@ A script can run its own functions on tasks of their own (the compiler's
 ### The network
 
 Through SolarOS's net service: one context for the run, closed with it. Turn
-Wi-Fi on first (`wifi on`).
+Wi-Fi on first (`wifi on`). TCP, TLS and UDP require the firmware's
+`service.script-network` package. On builds with only `network.base`,
+`netPing()` is available and socket calls return `-1`.
 
 | | |
 |---|---|

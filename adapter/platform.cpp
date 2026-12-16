@@ -67,7 +67,7 @@ bool livescriptConnect()
     ls.thread = service<solar_os_native_thread_api_v1_t>(SOLAR_OS_NATIVE_THREAD_SERVICE, SOLAR_OS_NATIVE_THREAD_ABI,
                                                         THROUGH(solar_os_native_thread_api_v1_t, worker_join));
     ls.net = service<solar_os_native_net_api_v1_t>(SOLAR_OS_NATIVE_NET_SERVICE, SOLAR_OS_NATIVE_NET_ABI,
-                                                  THROUGH(solar_os_native_net_api_v1_t, status));
+                                                  THROUGH(solar_os_native_net_api_v1_t, close));
     ls.wifi = service<solar_os_native_wifi_api_v1_t>(SOLAR_OS_NATIVE_WIFI_SERVICE, SOLAR_OS_NATIVE_WIFI_ABI,
                                                     THROUGH(solar_os_native_wifi_api_v1_t, status));
     ls.lease = service<solar_os_native_display_lease_api_v1_t>(SOLAR_OS_NATIVE_DISPLAY_LEASE_SERVICE,
