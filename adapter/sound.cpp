@@ -178,9 +178,11 @@ static uint8_t noteVelocity(int velocity)
     return (uint8_t)(velocity < 1 ? 1 : velocity > 127 ? 127 : velocity);
 }
 
-static bool noteOnLocked(uint32_t frequency, uint8_t velocity)
+static int noteOnLocked(uint32_t frequency, uint8_t velocity)
 {
-    return voiceReady() && voice->note_on(session, frequency, velocity) == 0;
+    if (!voiceReady())
+        return SOLAR_OS_NATIVE_ERROR_NOT_SUPPORTED;
+    return voice->note_on(session, frequency, velocity);
 }
 
 // ---- the background player ----
@@ -243,7 +245,7 @@ static void scriptNoteOn(int note, int velocity)
         return;
     const int midi = midiNote(note);
     const uint8_t level = noteVelocity(velocity);
-    if (noteOnLocked(noteHz(midi), level))
+    if (noteOnLocked(noteHz(midi), level) == 0)
         manualNotes[midi] = level;
     voiceUnlock();
 }
@@ -305,9 +307,8 @@ static int64_t lengthUs(Part *part, const char **p)
     return us;
 }
 
-static void startParts()
+static void startParts(int64_t now)
 {
-    const int64_t now = (int64_t)ls.time->now_us();
     partCount = 0;
     const char *p = tune;
     while (p != NULL && partCount < MUSIC_PARTS)
@@ -382,7 +383,7 @@ static bool hasTimedEvents(const char *text)
     return false;
 }
 
-static void stepPart(Part *part, int64_t now)
+static bool stepPart(Part *part, int64_t now)
 {
     if (part->soundingHz != 0 && now >= part->offUs)
         releasePartLocked(part);
@@ -399,65 +400,69 @@ static void stepPart(Part *part, int64_t now)
         {
             releasePartLocked(part);
             const uint32_t frequency = noteHz(note);
-            if (noteOnLocked(frequency, noteVelocity(part->velocity)))
+            const int result = noteOnLocked(frequency, noteVelocity(part->velocity));
+            if (result != 0)
             {
-                part->soundingHz = frequency;
-                // held for 7/8 of its length: the same note twice is heard twice
-                part->offUs = part->nextUs + us * 7 / 8;
+                livescriptPrint("sound: music stopped, synthesizer rejected a note (%d)\r\n", result);
+                return false;
             }
+            part->soundingHz = frequency;
+            // held for 7/8 of its length: the same note twice is heard twice
+            part->offUs = part->nextUs + us * 7 / 8;
         }
         part->nextUs += us;
     }
+    return true;
+}
+
+static bool advanceMusicLocked(int64_t now, int64_t *next, bool *done)
+{
+    *next = now + 20000;
+    *done = true;
+    for (int i = 0; i < partCount; i++)
+    {
+        Part *part = &parts[i];
+        if (!stepPart(part, now))
+            return false;
+        if (!part->done)
+        {
+            *done = false;
+            if (part->nextUs < *next)
+                *next = part->nextUs;
+        }
+        if (part->soundingHz != 0)
+        {
+            *done = false;
+            if (part->offUs < *next)
+                *next = part->offUs;
+        }
+    }
+    return true;
 }
 
 static void player(void *arg)
 {
     (void)arg;
-    do
+    while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) && voiceLock())
     {
-        if (!voiceLock())
-            break;
-        startParts();
-        voiceUnlock();
-        for (;;)
+        if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
         {
-            if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
-                break;
-            const int64_t now = (int64_t)ls.time->now_us();
-            bool allDone = true;
-            bool sounding = false;
-            int64_t next = now + 20000;
-            if (!voiceLock())
-            {
-                __atomic_store_n(&playing, false, __ATOMIC_RELEASE);
-                return;
-            }
-            for (int i = 0; i < partCount; i++)
-            {
-                Part *part = &parts[i];
-                stepPart(part, now);
-                if (!part->done)
-                {
-                    allDone = false;
-                    if (part->nextUs < next)
-                        next = part->nextUs;
-                }
-                if (part->soundingHz != 0)
-                {
-                    sounding = true;
-                    if (part->offUs < next)
-                        next = part->offUs;
-                }
-            }
             voiceUnlock();
-            if (allDone && !sounding)
-                break;
-            const int64_t wait = next - (int64_t)ls.time->now_us();
-            ls.time->sleep_ms(wait > 1000 ? (uint32_t)(wait / 1000) : 1);
+            break;
         }
-        if (loopTune && !__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
-            ls.time->sleep_ms(1);
-    } while (loopTune && !__atomic_load_n(&stopping, __ATOMIC_ACQUIRE));
+        int64_t next;
+        bool done;
+        const int64_t now = ls.time->now_us();
+        const bool ok = advanceMusicLocked(now, &next, &done);
+        const bool repeat = ok && done && loopTune;
+        if (repeat)
+            startParts(now);
+        voiceUnlock();
+        if (!ok || (done && !repeat))
+            break;
+        const int64_t wait = repeat ? 0 : next - ls.time->now_us();
+        ls.time->sleep_ms(wait > 1000 ? (uint32_t)(wait / 1000) : 1);
+    }
     if (voiceLock())
     {
         for (int i = 0; i < partCount; i++)
@@ -504,27 +509,43 @@ static int playMusicLocked(const char *text, int loop)
         return -1;
     }
     stopMusicLocked();
-    bool ready = false;
-    if (voiceLock())
+    if (!voiceLock())
     {
-        ready = voiceReady();
-        voiceUnlock();
+        free(copy);
+        return -1;
     }
-    if (!ready)
+    if (!voiceReady())
     {
+        voiceUnlock();
         free(copy);
         return -1;
     }
     tune = copy;
     loopTune = loop != 0;
-    __atomic_store_n(&playing, true, __ATOMIC_RELEASE);
     // core 0: the scripts draw on core 1 (startTaskOn(..., 1, ...))
     if (ls.thread->worker_start(&worker, player, NULL, 4096, 0) != 0)
     {
         worker = NULL;
-        __atomic_store_n(&playing, false, __ATOMIC_RELEASE);
+        voiceUnlock();
         free(tune);
         tune = NULL;
+        return -1;
+    }
+    // Let the caller see rejection of a note due at the start. The worker
+    // waits for voiceMutex until this first batch has finished.
+    const int64_t now = ls.time->now_us();
+    startParts(now);
+    int64_t next;
+    bool done;
+    const bool ready = advanceMusicLocked(now, &next, &done);
+    if (ready)
+        __atomic_store_n(&playing, true, __ATOMIC_RELEASE);
+    else
+        __atomic_store_n(&stopping, true, __ATOMIC_RELEASE);
+    voiceUnlock();
+    if (!ready)
+    {
+        stopMusicLocked();
         return -1;
     }
     return 0;

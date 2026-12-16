@@ -335,13 +335,15 @@ int main()
       newStar(i);
    makeModel();
 
+   // Reserve the renderer task before audio playback claims its buffers.
+   int drawer = startTaskOn(renderer, 0, 1, 1, 8192);
+
    // the sound: a soft saw through a filter, short notes
    synthWave(2);
    synthEnvelope(8, 160, 45, 220);
    synthFilter(2600, 20);
    playMusic(tune, 1);
 
-   int drawer = startTaskOn(renderer, 0, 1, 1, 8192);
    uint32_t t0 = millis();
    int frames = 0;
    while (readKey() == 0)
