@@ -13,6 +13,8 @@
 // (display.lease) until it ends; the terminal comes back then. The compiler
 // and the script run on a worker of the thread service, for their stack
 // (never on the shell's own task when there is one: a display shell has 8 KB).
+#include "script_tasks.h"
+#include "script_net.h"
 #include "livescript.h"
 #include "font5x7.h"
 
@@ -28,7 +30,7 @@
 #include "compile_progress.h"
 #include "script_executable.h"
 
-#define LIVESCRIPT_VERSION "0.8.2"
+#define LIVESCRIPT_VERSION "0.10.0"
 // The worker's stack, from the thread service (internal RAM, one block):
 // 16 KB, its largest, or less when internal RAM is short (Wi-Fi on a board
 // with a large panel). The compiler needs about 9 KB for ballshader.sc;
@@ -57,6 +59,8 @@ static solar_os_gfx_t *surface = NULL;
 static uint16_t *frame = NULL;
 static uint16_t *display = NULL; // what the script sees as `uint16_t *display`
 static uint32_t width = 0, height = 0, stride = 0;
+// the whole screen, whatever setPixelSize() does: touchWidth(), touchHeight()
+static uint16_t screenWidth = 0, screenHeight = 0;
 // updateDisplay() draws the frame into the session's own surface with
 // gfx.blit_raster (as RGB888), which SolarOS converts for its display:
 // the 256 colours of a colour surface, or black and white with gray
@@ -172,6 +176,8 @@ static void enableGraphics(bool leasedFrames)
         why = "the screen's size is unknown";
     else
     {
+        screenWidth = w;
+        screenHeight = h;
         const solar_os_display_format_t format = ls.gfx->format(surface);
         monochrome = format == SOLAR_OS_DISPLAY_FORMAT_MONO1 || format == SOLAR_OS_DISPLAY_FORMAT_INDEX2;
         if (leasedFrames && canPresentLeasedFrames(w))
@@ -214,8 +220,29 @@ static void enableGraphics(bool leasedFrames)
     display = leasedPixels != NULL ? reinterpret_cast<uint16_t *>(leasedPixels) : frame;
 }
 
-static void scriptEnableGraphicMode() { enableGraphics(false); }
-static void scriptEnableDirectGraphicMode() { enableGraphics(true); }
+// The screen, the keys and the touch screen are main()'s: SolarOS's
+// foreground calls belong to the thread that runs it. From one of the
+// script's tasks (startTask()) they do nothing, and say so once. A task may
+// still write into `display` (a frame drawn by several tasks), which main()
+// then shows.
+static bool fromTask(const char *what)
+{
+    executable *ex = livescriptRunning();
+    if (ex == NULL || !scriptInTask(ex))
+        return false;
+    // still a place where the task stops (and gives its core back)
+    livescriptStopIfRequested();
+    static bool said = false;
+    if (!said)
+    {
+        said = true;
+        livescriptPrint("livescript: %s() in a task does nothing: the screen, keys and touch are main()'s\n", what);
+    }
+    return true;
+}
+
+static void scriptEnableGraphicMode() { if (!fromTask("enableGraphicMode")) enableGraphics(false); }
+static void scriptEnableDirectGraphicMode() { if (!fromTask("enableDirectGraphicMode")) enableGraphics(true); }
 
 // ---- text on the screen ----
 //
@@ -255,10 +282,12 @@ static void queueText(int x, int y, const char *text)
     q->text[sizeof(q->text) - 1] = 0;
 }
 
-static void scriptDrawText(int x, int y, const char *text) { queueText(x, y, text); }
+static void scriptDrawText(int x, int y, const char *text) { if (!fromTask("drawText")) queueText(x, y, text); }
 
 static void scriptDrawNumber(int x, int y, int n)
 {
+    if (fromTask("drawNumber"))
+        return;
     char text[16];
     snprintf(text, sizeof(text), "%d", n);
     queueText(x, y, text);
@@ -432,6 +461,8 @@ static void showDirect()
 
 static void scriptUpdateDisplay()
 {
+    if (fromTask("updateDisplay"))
+        return;
     livescriptStopIfRequested();
     if (leasedPixels != NULL)
     {
@@ -481,6 +512,8 @@ static void scriptUpdateDisplay()
 // Present a script's own packed RGB565 canvas, preserving its aspect ratio.
 static void scriptPresentCanvas(const uint16_t *pixels, int canvasWidth, int canvasHeight, int fit)
 {
+    if (fromTask("presentCanvas"))
+        return;
     livescriptStopIfRequested();
     if (display == NULL || pixels == NULL || canvasWidth <= 0 || canvasWidth > UINT16_MAX ||
         canvasHeight <= 0 || canvasHeight > UINT16_MAX)
@@ -542,7 +575,7 @@ static bool setFramebufferPixelSize(int size)
     return true;
 }
 
-static void scriptSetPixelSize(int size) { (void)setFramebufferPixelSize(size); }
+static void scriptSetPixelSize(int size) { if (!fromTask("setPixelSize")) (void)setFramebufferPixelSize(size); }
 
 static char scriptPath[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
 
@@ -854,6 +887,8 @@ static bool requireMaTouchFramebuffer()
 // picture asm gives there
 static void scriptAsmSetPixelSize(int size)
 {
+    if (fromTask("setPixelsize"))
+        return;
     if (requireMaTouchFramebuffer() && !setFramebufferPixelSize(size))
     {
         livescriptPrint("livescript: cannot set MaTouch pixel size %d\n", size);
@@ -863,6 +898,8 @@ static void scriptAsmSetPixelSize(int size)
 
 static void scriptSetResolution(int r)
 {
+    if (fromTask("setResolution"))
+        return;
     if (r != 7)
     {
         scriptAsmSetPixelSize(r);
@@ -890,6 +927,8 @@ static uint8_t scriptSin8(uint8_t theta) { return (uint8_t)(128.0f + 127.0f * si
 
 static void scriptClear()
 {
+    if (fromTask("clear"))
+        return;
     if ((direct || leasedPixels != NULL) && display != NULL)
         for (uint32_t y = 0; y < height; y++)
             memset(display + (size_t)y * stride, 0, (size_t)width * 2);
@@ -1143,9 +1182,108 @@ bool livescriptPollKeyboard()
     return false;
 }
 
+// ---- the touch screen ----
+//
+// touched(), touchX(), touchY(), touchIn(x0, y0, x1, y1), touchWidth() and
+// touchHeight(). The finger comes from the foreground session's pointer queue
+// (read_pointer()), which SolarOS routes to the script's display and rotates
+// with it: x and y are in that display's pixels, whatever setPixelSize()
+// does. SolarOS reports one finger. touchX() and touchY() keep the last place
+// after the finger is lifted. Without the queue (older firmware, or no
+// display session), touched() stays 0.
+
+static int touchDown = 0, touchLastX = 0, touchLastY = 0;
+
+static bool canReadPointer()
+{
+    const auto *fg = ls.foreground;
+    return fg != NULL && fg->struct_size >= offsetof(solar_os_native_foreground_api_v1_t, read_pointer)
+                                            + sizeof(fg->read_pointer) && fg->read_pointer != NULL;
+}
+
+// Everything the queue holds, then a stop check: each touch function is a
+// place where Ctrl+C ends the script, even in a loop that only reads them.
+static void pollTouch()
+{
+    livescriptStopIfRequested();
+    if (!canReadPointer())
+        return;
+    for (int i = 0; i < 64; i++)
+    {
+        solar_os_native_foreground_pointer_v1_t pointer = {};
+        bool available = false;
+        if (ls.foreground->read_pointer(&pointer, &available) != 0 || !available)
+            break;
+        if (pointer.reset)
+        {
+            touchDown = 0;
+            continue;
+        }
+        if (pointer.mode != SOLAR_OS_NATIVE_POINTER_ABSOLUTE)
+            continue;
+        touchLastX = pointer.x;
+        touchLastY = pointer.y;
+        if (pointer.action == SOLAR_OS_NATIVE_POINTER_PRESS)
+            touchDown = 1;
+        else if (pointer.action == SOLAR_OS_NATIVE_POINTER_RELEASE)
+            touchDown = 0;
+    }
+}
+
+static void resetTouch() { touchDown = touchLastX = touchLastY = 0; }
+
+// touched(): 1 while a finger is on the screen.
+static int scriptTouched()
+{
+    if (fromTask("touched"))
+        return 0;
+    pollTouch();
+    return touchDown;
+}
+
+static int scriptTouchX()
+{
+    if (fromTask("touchX"))
+        return 0;
+    pollTouch();
+    return touchLastX;
+}
+
+static int scriptTouchY()
+{
+    if (fromTask("touchY"))
+        return 0;
+    pollTouch();
+    return touchLastY;
+}
+
+static int scriptTouchWidth()
+{
+    livescriptStopIfRequested();
+    return screenWidth ? screenWidth : 800;
+}
+
+static int scriptTouchHeight()
+{
+    livescriptStopIfRequested();
+    return screenHeight ? screenHeight : 480;
+}
+
+// touchIn(x0, y0, x1, y1): 1 while the finger is in that rectangle
+// (x0 <= x < x1, y0 <= y < y1): a key of a game pad drawn on the screen.
+static int scriptTouchIn(int x0, int y0, int x1, int y1)
+{
+    if (fromTask("touchIn"))
+        return 0;
+    pollTouch();
+    return touchDown && touchLastX >= x0 && touchLastX < x1 && touchLastY >= y0 && touchLastY < y1;
+}
+
 // readKey(): the next key pressed (repeats included), 0 when none is waiting.
 static int scriptReadKey()
 {
+    if (fromTask("readKey"))
+        return 0;
     openKeyboard();
     livescriptStopIfRequested();
     if (keyTail == keyHead)
@@ -1158,6 +1296,8 @@ static int scriptReadKey()
 // keyHeld(c): 1 while the key giving c is down.
 static int scriptKeyHeld(int c)
 {
+    if (fromTask("keyHeld"))
+        return 0;
     openKeyboard();
     livescriptStopIfRequested();
     for (const auto &held : heldKeys)
@@ -1170,6 +1310,8 @@ static int scriptKeyHeld(int c)
 // returns it.
 static int scriptPause()
 {
+    if (fromTask("pause"))
+        return 0;
     openKeyboard();
     livescriptStopIfRequested();
     if (ls.foreground == NULL && keyboard == 0)
@@ -1270,6 +1412,10 @@ static uint32_t scriptRand(uint32_t n)
 
 static void bindAll()
 {
+    // the script's tasks and network on SolarOS's services (ports.cpp), and
+    // the net... functions (the compiler's script_net.h)
+    livescriptPortsInstall();
+    registerNetworkBuiltins();
     bindFunction((char *)"uint32_t", (char *)"millis", NULL, (void *)scriptMillis);
     bindFunction((char *)"uint32_t", (char *)"micros", NULL, (void *)scriptMicros);
     bindFunction((char *)"void", (char *)"delay", (char *)"uint32_t", (void *)scriptDelay);
@@ -1283,6 +1429,12 @@ static void bindAll()
     bindFunction((char *)"int", (char *)"keyHeld", (char *)"int", (void *)scriptKeyHeld);
     bindFunction((char *)"void", (char *)"usePhysicalKeys", NULL, (void *)scriptUsePhysicalKeys);
     bindFunction((char *)"int", (char *)"pause", NULL, (void *)scriptPause);
+    bindFunction((char *)"int", (char *)"touched", NULL, (void *)scriptTouched);
+    bindFunction((char *)"int", (char *)"touchX", NULL, (void *)scriptTouchX);
+    bindFunction((char *)"int", (char *)"touchY", NULL, (void *)scriptTouchY);
+    bindFunction((char *)"int", (char *)"touchWidth", NULL, (void *)scriptTouchWidth);
+    bindFunction((char *)"int", (char *)"touchHeight", NULL, (void *)scriptTouchHeight);
+    bindFunction((char *)"int", (char *)"touchIn", (char *)"int,int,int,int", (void *)scriptTouchIn);
     bindFunction((char *)"void", (char *)"keepFrame", (char *)"int", (void *)scriptKeepFrame);
     bindFunction((char *)"void", (char *)"swapColorBytes", (char *)"int", (void *)scriptSwapColorBytes);
     bindFunction((char *)"int", (char *)"loadFile", (char *)"char*,uint8_t*,int", (void *)scriptLoadFile);
@@ -1517,10 +1669,15 @@ static int run(const char *name)
         exec.free();
         return ls.foreground != NULL ? 0 : 1;
     }
+    livescriptPortsBegin();
     livescriptSetRunning(&exec.exe);
+    // main() returning (or stopped) stops its tasks and closes its sockets
+    // first (the compiler's enterScript())
     bool completed = exec.execute("main");
     livescriptSetRunning(NULL);
+    livescriptPortsEnd();
     closeKeyboard();
+    resetTouch();
     releaseScreen();
     releaseAsmNames();
     exec.free();

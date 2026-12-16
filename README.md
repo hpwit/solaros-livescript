@@ -64,6 +64,10 @@ Scripts can call the compiler's built-ins (`printf`, `printfln`, `alloc`,
 bindings below. LiveScript 0.7.0 adds keyboard input, file reads, and
 RGB565 byte-order control. LiveScript 0.8.0 adds script arguments, WAD files,
 resolutions, Game Boy cartridges and maths functions for solarOSmatouch's games.
+LiveScript 0.9.0 uses ESPLiveScript 2.5.0: the compiler is 18% faster on
+the board for the same machine code, takes C escapes in strings, and stops
+with an error where it used to give wrong code. LiveScript 0.10.0 adds the
+touch screen, the script's own tasks and the network (below).
 
 | | |
 |---|---|
@@ -88,6 +92,9 @@ resolutions, Game Boy cartridges and maths functions for solarOSmatouch's games.
 | `int keyHeld(int c)` | 1 while a key that produced `c` is held |
 | `void usePhysicalKeys()` | since 0.8.2, call before reading input to use unshifted US QWERTY key positions for printable game controls. Sources without a keyboard usage code fall back to their usual key code, with ASCII letters folded to lowercase |
 | `int pause()` | discard queued keys and wait for an ASCII key. Returns 0 if keyboard capture is unavailable |
+| `int touched()`, `int touchX()`, `int touchY()` | the touch screen: 1 while a finger is on it, and where it is (or was last), in the pixels of the script's display, rotated with it. They read the foreground session's pointer queue, routed to the script's display and rotated with it: SolarOS whose LiveScript launcher has pointer events (`SOLAR_OS_NATIVE_APP_POINTER_EVENTS`); before, `touched()` stays 0. SolarOS reports one finger |
+| `int touchIn(int x0, int y0, int x1, int y1)` | 1 while the finger is in that rectangle (x0 <= x < x1, y0 <= y < y1): a key of a game pad drawn on the screen |
+| `int touchWidth()`, `int touchHeight()` | the size of the touch coordinates (the screen's, once `enableGraphicMode()` has run; 800 x 480 before), to place zones whatever the display |
 | `void swapColorBytes(int on)` | 1 makes `color565()` and `hsv2()` return high-byte-first pixels. It also selects high-byte-first pixels for `enableGraphicMode()`. Set 0 to restore the defaults |
 | `int loadFile(char *name, uint8_t *buffer, int max)` | read up to `max` bytes into `buffer`. A bare filename resolves next to the running `.sc` or `.bin`. Returns the number of bytes read or -1 on error |
 | `int argc`, `int arg(int i)`, `float argf(int i)`, `char *argstr(int i)` | the script's arguments, as in `livescript run game.sc 1` |
@@ -157,6 +164,44 @@ Both games use a keyboard for controls.
 The three simple examples in QEMU's colour board (480x320): the terminal, text in colours and sizes, the keyboard's start screen.
 
 <img src="docs/images/terminal.png" width="300"> <img src="docs/images/textcolors.png" width="300"> <img src="docs/images/keyboard.png" width="300">
+
+### Tasks
+
+A script can run its own functions on tasks of their own (the compiler's
+`startTask()`), on SolarOS's thread service. A task function is `void f(int)`.
+
+| | |
+|---|---|
+| `int startTask(f, arg)`, `int startTaskOn(f, arg, core, priority, stack)` | runs `f(arg)` on a task: the task's number, or -1. `core` 0 or 1 (another value: 1); `stack` 2048 to 16384 bytes (the service's range), from internal RAM; `priority` is not used |
+| `waitTask(t)`, `int taskRunning(t)`, `stopTask(t)` | waits for task `t`; 1 while it runs; asks it to stop |
+| `lock(n)`, `unlock(n)` | 8 locks, `n` from 0 to 7, for the globals the tasks share |
+
+- A task stops when asked (`stopTask()`, the end of `main()`, Ctrl+C) at its next call of a LiveScript function (`delay()`, `printf()`...). SolarOS's threads cannot be killed: a task in a loop that calls none never stops, and `main()` waits for it when it ends.
+- A task's loop gives its core back for a millisecond every 50 ms of work, at those calls, as `main()` does.
+- **The screen, the keys and the touch screen are `main()`'s**: SolarOS's foreground calls belong to its thread. From a task, `updateDisplay()`, `readKey()`, `touched()`... do nothing (and say so once). A task may write into `display`, which `main()` then shows: a frame drawn by several tasks.
+- At most 8 tasks; each stack comes from internal RAM, which some boards are short of: keep them small.
+
+[tasks.sc](examples/tasks.sc) has two tasks adding under a lock, then one stopped.
+
+### The network
+
+Through SolarOS's net service: one context for the run, closed with it. Turn
+Wi-Fi on first (`wifi on`).
+
+| | |
+|---|---|
+| `int netConnect(char *host, int port)`, `int netConnectTLS(char *host, int port)` | a TCP connection, or TLS checked against the firmware's trust bundle: the socket, or -1 |
+| `int netUdp(int localPort)`, `int netSendTo(int u, char *host, int port, char *data, int len)` | UDP |
+| `int netSend(int s, char *data, int len)`, `int netPrint(int s, char *text)` | bytes sent (all), -1 on an error |
+| `int netRecv(int s, char *buf, int max, int timeoutMs)` | bytes received, 0 if none came in time, -1 when closed; on UDP, the sender is then `netRemoteIP()`, `netRemotePort()` |
+| `netClose(int s)`, `char *netRemoteIP(int s)`, `int netRemotePort(int s)` | |
+| `int netPing(char *host, int timeoutMs)` | the round trip in ms, -1 if no reply |
+| `int netReady()`, `char *netLocalIP()` | 1 once Wi-Fi has an address, and which |
+
+- `netListen()` and `netAccept()` give -1: SolarOS's net service has no TCP server.
+- 8 sockets per script, closed when `main()` ends. The calls work from tasks too; a `netRecv()` that waits does so in slices of 20 ms, so that Ctrl+C stops it and the other tasks' calls go through.
+
+[net.sc](examples/net.sc) prints the board's address, a ping, and a page over HTTP and HTTPS.
 
 See the [language reference](https://github.com/hpwit/new-parser#readme) and
 [shader guide](https://github.com/hpwit/new-parser/blob/main/docs/shaders.md)
