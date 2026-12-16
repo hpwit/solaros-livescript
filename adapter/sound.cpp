@@ -120,6 +120,7 @@ static void applyPatch()
 
 static void scriptSynthWave(int w)
 {
+    livescriptStopIfRequested();
     if (!voiceLock())
         return;
     if (voiceReady())
@@ -132,6 +133,7 @@ static void scriptSynthWave(int w)
 
 static void scriptSynthEnvelope(int attack, int decay, int sustain, int release)
 {
+    livescriptStopIfRequested();
     if (!voiceLock())
         return;
     if (voiceReady())
@@ -148,6 +150,7 @@ static void scriptSynthEnvelope(int attack, int decay, int sustain, int release)
 
 static void scriptSynthFilter(int cutoff, int resonance)
 {
+    livescriptStopIfRequested();
     if (!voiceLock())
         return;
     if (voiceReady())
@@ -181,6 +184,7 @@ static void noteOffLocked(int note)
 
 static void scriptNoteOn(int note, int velocity)
 {
+    livescriptStopIfRequested();
     if (!voiceLock())
         return;
     noteOnLocked(note, velocity);
@@ -189,6 +193,7 @@ static void scriptNoteOn(int note, int velocity)
 
 static void scriptNoteOff(int note)
 {
+    livescriptStopIfRequested();
     if (!voiceLock())
         return;
     noteOffLocked(note);
@@ -197,6 +202,7 @@ static void scriptNoteOff(int note)
 
 static void scriptAllNotesOff()
 {
+    livescriptStopIfRequested();
     if (!voiceLock())
         return;
     if (session != 0)
@@ -443,6 +449,7 @@ static void stopMusicLocked()
 
 static void scriptStopMusic()
 {
+    livescriptStopIfRequested();
     if (playerMutex != NULL && ls.thread->mutex_lock(playerMutex) == 0)
     {
         stopMusicLocked();
