@@ -23,6 +23,7 @@
 #include "livescript.h"
 #include "binding.h"
 #include "solar_os_native_synth_abi.h"
+#include <limits.h>
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
@@ -211,12 +212,15 @@ namespace
 {
 struct Part
 {
-    const char *p;       // where it reads
-    int64_t nextUs;      // when its next event is due
-    int octave, length, tempo, velocity;
-    int sounding;        // the note it plays, or -1
-    int64_t offUs;       // when that note ends
-    bool done;
+    const char *p = NULL;
+    int octave = 4;
+    int length = 4;
+    int tempo = 120;
+    int velocity = 100;
+    int64_t nextUs = 0;
+    int sounding = -1;
+    int64_t offUs = 0;
+    bool done = false;
 };
 } // namespace
 
@@ -236,7 +240,10 @@ static int readNumber(const char **p, int fallback)
         return fallback;
     int n = 0;
     while (**p >= '0' && **p <= '9')
-        n = n * 10 + (*(*p)++ - '0');
+    {
+        const int digit = *(*p)++ - '0';
+        n = n > (INT_MAX - digit) / 10 ? INT_MAX : n * 10 + digit;
+    }
     return n;
 }
 
@@ -248,6 +255,8 @@ static int64_t lengthUs(Part *part, const char **p)
         length = 1;
     // a whole note is 4 quarters; a quarter is 60 s / tempo
     int64_t us = (int64_t)240000000 / ((int64_t)part->tempo * length);
+    if (us < 1000)
+        us = 1000;
     int64_t add = us / 2;
     while (**p == '.')
     {
@@ -265,68 +274,47 @@ static void startParts()
     const char *p = tune;
     while (p != NULL && partCount < MUSIC_PARTS)
     {
-        Part *part = &parts[partCount++];
-        part->p = p;
-        part->nextUs = now;
-        part->octave = 4;
-        part->length = 4;
-        part->tempo = 120;
-        part->velocity = 100;
-        part->sounding = -1;
-        part->done = false;
+        parts[partCount] = Part{p};
+        parts[partCount++].nextUs = now;
         p = strchr(p, ';');
         if (p != NULL)
             p++;
     }
 }
 
-// the part's events due now: notes off and on, settings; then when its next
-static void stepPart(Part *part, int64_t now)
+// Read the next timed event, applying any settings before it. Note -1 is a rest.
+static int64_t readEvent(Part *part, int *note)
 {
     static const int semitone[7] = {9, 11, 0, 2, 4, 5, 7}; // a b c d e f g
-    if (part->sounding >= 0 && now >= part->offUs)
+    while (*part->p != '\0' && *part->p != ';')
     {
-        noteOffLocked(part->sounding);
-        part->sounding = -1;
-    }
-    while (!part->done && now >= part->nextUs)
-    {
-        char c = *part->p;
-        if (c == 0 || c == ';')
-        {
-            part->done = true;
-            break;
-        }
-        part->p++;
+        char c = *part->p++;
         if (c >= 'A' && c <= 'Z')
             c = (char)(c - 'A' + 'a');
         if ((c >= 'a' && c <= 'g') || c == 'n')
         {
-            int note;
+            int64_t midi;
             if (c == 'n')
-                note = readNumber(&part->p, 60);
+                midi = readNumber(&part->p, 60);
             else
             {
-                note = (part->octave + 1) * 12 + semitone[c - 'a'];
+                midi = ((int64_t)part->octave + 1) * 12 + semitone[c - 'a'];
                 while (*part->p == '+' || *part->p == '#' || *part->p == '-')
-                    note += *part->p++ == '-' ? -1 : 1;
+                    midi += *part->p++ == '-' ? -1 : 1;
             }
-            const int64_t us = lengthUs(part, &part->p);
-            if (part->sounding >= 0)
-                noteOffLocked(part->sounding);
-            noteOnLocked(note, part->velocity);
-            part->sounding = note;
-            // held for 7/8 of its length: the same note twice is heard twice
-            part->offUs = part->nextUs + us * 7 / 8;
-            part->nextUs += us;
+            *note = midi < 0 ? 0 : midi > 127 ? 127 : (int)midi;
+            return lengthUs(part, &part->p);
         }
-        else if (c == 'r' || c == 'p')
-            part->nextUs += lengthUs(part, &part->p);
+        if (c == 'r' || c == 'p')
+        {
+            *note = -1;
+            return lengthUs(part, &part->p);
+        }
         else if (c == 'o')
             part->octave = readNumber(&part->p, 4);
-        else if (c == '<')
+        else if (c == '<' && part->octave > INT_MIN)
             part->octave--;
-        else if (c == '>')
+        else if (c == '>' && part->octave < INT_MAX)
             part->octave++;
         else if (c == 'l')
             part->length = readNumber(&part->p, 4);
@@ -339,6 +327,49 @@ static void stepPart(Part *part, int64_t now)
         else if (c == 'v')
             part->velocity = readNumber(&part->p, 100);
         // anything else (spaces, |): skipped
+    }
+    return 0;
+}
+
+static bool hasTimedEvents(const char *text)
+{
+    for (int i = 0; text != NULL && i < MUSIC_PARTS; i++)
+    {
+        Part part{text};
+        int note;
+        if (readEvent(&part, &note) != 0)
+            return true;
+        text = *part.p == ';' ? part.p + 1 : NULL;
+    }
+    return false;
+}
+
+static void stepPart(Part *part, int64_t now)
+{
+    if (part->sounding >= 0 && now >= part->offUs)
+    {
+        noteOffLocked(part->sounding);
+        part->sounding = -1;
+    }
+    while (!part->done && now >= part->nextUs)
+    {
+        int note;
+        const int64_t us = readEvent(part, &note);
+        if (us == 0)
+        {
+            part->done = true;
+            break;
+        }
+        if (note >= 0)
+        {
+            if (part->sounding >= 0)
+                noteOffLocked(part->sounding);
+            noteOnLocked(note, part->velocity);
+            part->sounding = note;
+            // held for 7/8 of its length: the same note twice is heard twice
+            part->offUs = part->nextUs + us * 7 / 8;
+        }
+        part->nextUs += us;
     }
 }
 
@@ -356,7 +387,10 @@ static void player(void *arg)
             bool allDone = true;
             int64_t next = now + 20000;
             if (!voiceLock())
-                break;
+            {
+                __atomic_store_n(&playing, false, __ATOMIC_RELEASE);
+                return;
+            }
             for (int i = 0; i < partCount; i++)
             {
                 Part *part = &parts[i];
@@ -379,6 +413,8 @@ static void player(void *arg)
             const int64_t wait = next - (int64_t)ls.time->now_us();
             ls.time->sleep_ms(wait > 1000 ? (uint32_t)(wait / 1000) : 1);
         }
+        if (loopTune && !__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
+            ls.time->sleep_ms(1);
     } while (loopTune && !__atomic_load_n(&stopping, __ATOMIC_ACQUIRE));
     if (voiceLock())
     {
@@ -417,17 +453,30 @@ static void scriptStopMusic()
 // playMusic(tune, loop): 0, or -1 (no synthesizer, no worker)
 static int playMusicLocked(const char *text, int loop)
 {
+    if (text == NULL)
+        return -1;
+    char *copy = (char *)malloc(strlen(text) + 1);
+    if (copy == NULL)
+        return -1;
+    strcpy(copy, text);
+    if (!hasTimedEvents(copy))
+    {
+        free(copy);
+        return -1;
+    }
     stopMusicLocked();
-    if (!voiceLock())
+    bool ready = false;
+    if (voiceLock())
+    {
+        ready = voiceReady();
+        voiceUnlock();
+    }
+    if (!ready)
+    {
+        free(copy);
         return -1;
-    const bool ready = voiceReady();
-    voiceUnlock();
-    if (!ready || text == NULL)
-        return -1;
-    tune = (char *)malloc(strlen(text) + 1);
-    if (tune == NULL)
-        return -1;
-    strcpy(tune, text);
+    }
+    tune = copy;
     loopTune = loop != 0;
     __atomic_store_n(&playing, true, __ATOMIC_RELEASE);
     // core 0: the scripts draw on core 1 (startTaskOn(..., 1, ...))

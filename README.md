@@ -223,7 +223,7 @@ sound, on the board's default audio output.
 | `synthEnvelope(int attackMs, int decayMs, int sustainPercent, int releaseMs)` | how each note starts and fades |
 | `synthFilter(int cutoffHz, int resonancePercent)` | a low-pass filter |
 | `noteOn(int note, int velocity)`, `noteOff(int note)`, `allNotesOff()` | a MIDI note (60: middle C), velocity 1 to 127 |
-| `int playMusic(char *tune, int loop)` | plays an MML tune in the background while the script goes on: 0, or -1 (no synthesizer) |
+| `int playMusic(char *tune, int loop)` | plays an MML tune in the background while the script goes on. Returns 0 on start or -1 if playback cannot start or the tune has no notes or rests. |
 | `stopMusic()`, `int musicPlaying()` | stops it; 1 while it plays |
 
 - **MML**: up to 4 parts separated by `;`, played together. In a part: notes `c d e f g a b` (`+` or `#` sharp, `-` flat), each with an optional length (`4` a quarter, `8` an eighth...) and dots; `r` a rest; `o4` the octave, `<` and `>` one down and up; `l8` the length of the notes that give none; `t120` the tempo (quarters a minute); `v100` the velocity; `n60` a note by its number.
