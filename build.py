@@ -32,8 +32,9 @@ def compiler_source(stage):
     compiler = stage / "compiler"
     shutil.copytree(source, compiler / "src")
     patches = sorted((HERE / "patches" / "compiler").glob("*.patch"))
-    run("git", "apply", "--no-index", "--whitespace=error", *patches, cwd=compiler,
-        env={**os.environ, "GIT_CEILING_DIRECTORIES": str(stage)})
+    if patches:  # git apply with no file would read stdin
+        run("git", "apply", "--no-index", "--whitespace=error", *patches, cwd=compiler,
+            env={**os.environ, "GIT_CEILING_DIRECTORIES": str(stage)})
     return compiler / "src"
 
 
