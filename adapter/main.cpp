@@ -15,6 +15,7 @@
 // (never on the shell's own task when there is one: a display shell has 8 KB).
 #include "script_tasks.h"
 #include "script_net.h"
+#include "script_ui.h"
 #include "livescript.h"
 #include "font5x7.h"
 
@@ -1579,8 +1580,78 @@ static uint32_t scriptRand(uint32_t n)
     return n ? r % n : r;
 }
 
+// ---- applications ----
+//
+// The widgets of the compiler's script_ui.h (uiBegin(), uiButton(),
+// uiOnPress()...) on the script's frame: drawn into `display` as the script's
+// own pixels are, shown by updateDisplay(), pressed by the touch screen and
+// the keys the script would read.
+
+static void uiPortBegin()
+{
+    if (display == NULL)
+        enableGraphics(false);
+    // only what changed is drawn: with two frame buffers, the next frame
+    // starts as a copy of the one shown
+    keepFrame = true;
+}
+
+static int uiPortWidth() { return (int)width; }
+static int uiPortHeight() { return (int)height; }
+
+static void uiPortFill(int x, int y, int w, int h, uint32_t rgb)
+{
+    if (display == NULL)
+        return;
+    if (x < 0)
+    {
+        w += x;
+        x = 0;
+    }
+    if (y < 0)
+    {
+        h += y;
+        y = 0;
+    }
+    if (x + w > (int)width)
+        w = (int)width - x;
+    if (y + h > (int)height)
+        h = (int)height - y;
+    if (w <= 0 || h <= 0)
+        return;
+    const uint16_t c = scriptColor565((int)(rgb >> 16) & 255, (int)(rgb >> 8) & 255, (int)rgb & 255);
+    for (int j = 0; j < h; j++)
+    {
+        uint16_t *row = display + (size_t)(y + j) * stride + x;
+        for (int i = 0; i < w; i++)
+            row[i] = c;
+    }
+}
+
+static void uiPortPresent() { scriptUpdateDisplay(); }
+
+static int uiPortPointer(int *x, int *y)
+{
+    pollTouch(true);
+    touchSeen();
+    *x = touchLastX;
+    *y = touchLastY;
+    return touchDown;
+}
+
+static int uiPortKey() { return scriptReadKey(); }
+static void uiPortWait(int ms) { scriptDelay(ms > 0 ? (uint32_t)ms : 0); }
+
+static const ScriptUiPort uiPort = {
+    uiPortWidth, uiPortHeight, uiPortFill, NULL, NULL, NULL, uiPortPresent,
+    uiPortPointer, uiPortKey, uiPortWait, uiPortBegin,
+};
+
 static void bindAll()
 {
+    // applications (the compiler's script_ui.h) on the script's frame
+    scriptSetUiPort(&uiPort);
+    registerUiBuiltins();
     // the script's tasks and network on SolarOS's services (ports.cpp), and
     // the net... functions (the compiler's script_net.h)
     livescriptPortsInstall();

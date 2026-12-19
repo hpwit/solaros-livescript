@@ -234,6 +234,28 @@ sound, on the board's default audio output.
 
 [music3d.sc](examples/music3d.sc) turns a shaded torus over a starfield while three parts (melody, bass, arpeggio) play in the background. The demo draws into one half-resolution buffer and enlarges each frame with `presentCanvas()`.
 
+### Applications
+
+Buttons, labels, checkboxes and sliders, drawn and run by the runtime (the compiler's `script_ui.h`), their actions functions of the script.
+
+| | |
+|---|---|
+| `uiBegin(char *title)` | starts an application: graphic mode, the screen cleared, a title bar (none for `""`) |
+| `int uiButton(x, y, w, h, char *text)`, `uiLabel(...)`, `uiCheckbox(...)` | a widget; its number |
+| `int uiSlider(x, y, w, h, int min, int max)` | a slider |
+| `uiOnPress(int widget, f)` | `f`, a function of the script, `void f(int widget)`, by name: called when the button is pressed, the checkbox toggled, the slider moved |
+| `uiKey(int widget, int key)` | a key that presses it |
+| `uiSetText(int widget, char *text)`, `uiSetNumber(int widget, int n)` | its text |
+| `int uiValue(int widget)`, `uiSetValue(int widget, int value)` | a checkbox's (0 or 1) or a slider's value |
+| `uiRun()`, `uiQuit()` | draws, waits and calls the functions until `uiQuit()` |
+| `int uiUpdate()` | one round, for a script with a loop of its own: the widget pressed, or -1 |
+| `int uiWidth()`, `int uiHeight()` | the screen's size, to place the widgets |
+
+- A button is pressed by a touch released on it, by its key, or from the keyboard: the arrows or Tab move a frame from widget to widget, Enter or the space bar presses the one it is on; left and right move a slider.
+- Only what changed is redrawn. At most 32 widgets. Ctrl+C stops `uiRun()`.
+
+[calculator.sc](examples/calculator.sc): a calculator of 17 buttons placed from the screen's size, one function for its keys.
+
 ### Sound files
 
 On SolarOS's audio file player (the `media.audio` service).
