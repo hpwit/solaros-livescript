@@ -1748,12 +1748,14 @@ static int uiPortLoad(const char *name, void *data, int max)
 // keys make, through SolarOS's tone queue. It does not wait, and it is
 // dropped while the audio output is busy (the music, a sound file).
 // uiChime(): -1, the default, chirps in the console look only; 0 never;
-// 1 in both looks.
+// 1 in both looks. In the console look, the frame's top left block is its
+// switch (SOUND ON / SOUND OFF): the compiler's scriptUiSound().
 static int uiChime = -1;
 
 static void uiPortFeedback(int theme)
 {
-    if (uiChime == 0 || (uiChime < 0 && theme != SCRIPT_UI_THEME_CONSOLE))
+    // (off: the compiler does not call this)
+    if (uiChime < 0 && theme != SCRIPT_UI_THEME_CONSOLE)
         return;
     const auto *audio = (const solar_os_native_audio_api_v1_t *)ls.audio;
     if (audio == NULL || audio->struct_size < offsetof(solar_os_native_audio_api_v1_t, enqueue_tone)
@@ -1768,7 +1770,11 @@ static void uiPortFeedback(int theme)
     (void)audio->enqueue_tone(&request, NULL);
 }
 
-static void scriptUiChime(int on) { uiChime = on < 0 ? -1 : on != 0 ? 1 : 0; }
+static void scriptUiChime(int on)
+{
+    uiChime = on < 0 ? -1 : on != 0 ? 1 : 0;
+    scriptUiSound(on != 0); // the frame's switch says the same
+}
 
 static const ScriptUiPort uiPort = {
     uiPortWidth, uiPortHeight, uiPortFill, NULL, NULL, NULL, uiPortPresent,
