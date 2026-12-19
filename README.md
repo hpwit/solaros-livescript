@@ -236,7 +236,7 @@ sound, on the board's default audio output.
 
 ### Applications
 
-Buttons, labels, text boxes, checkboxes, sliders, dropdown lists, menus, message boxes and pictures to draw in, drawn and run by the runtime (the compiler's `script_ui.h`) with the look of a classic Windows application, their actions functions of the script. The compiler's [tutorial](https://github.com/hpwit/new-parser/blob/main/docs/ui_tutorial.md) builds eight applications step by step; its scripts are in [examples/ui](examples/ui).
+Buttons, labels, text boxes, checkboxes, sliders, dropdown lists, menus, message boxes and pictures to draw in, drawn and run by the runtime (the compiler's `script_ui.h`) with the look of a classic Windows application, their actions functions of the script. **[The tutorial](docs/ui_tutorial.md)** builds eight applications step by step, from one button to a calculator and a paint application; its scripts are in [examples/ui](examples/ui).
 
 | | |
 |---|---|
