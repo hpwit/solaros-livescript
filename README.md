@@ -248,6 +248,7 @@ Buttons, labels, text boxes, checkboxes, sliders and message boxes, drawn and ru
 | `uiOnPress(int widget, f)` | `f`, a function of the script, `void f(int widget)`, by name: called when the button is pressed, the checkbox toggled, the slider moved |
 | `uiKey(int widget, int key)` | a key that presses it |
 | `uiSetText(int widget, char *text)`, `uiSetNumber(int widget, int n)` | its text |
+| `uiSetFloat(int widget, float value, int decimals)` | a number with decimals as its text (`decimals` < 0: at most that many, end zeros dropped) |
 | `int uiValue(int widget)`, `uiSetValue(int widget, int value)` | a checkbox's (0 or 1) or a slider's value |
 | `uiRun()`, `uiQuit()` | draws, waits and calls the functions until `uiQuit()` |
 | `int uiUpdate()` | one round, for a script with a loop of its own: the widget pressed, or -1 |
@@ -257,7 +258,7 @@ Buttons, labels, text boxes, checkboxes, sliders and message boxes, drawn and ru
 - Only what changed is redrawn. At most 32 widgets. Ctrl+C stops `uiRun()`.
 - **Properties**, as in Visual Basic, on the `int` that holds a widget: `plus.text = "Add";`, `plus.textColor = 0xFFFFFF;`, `plus.backColor = 0x2E7D32;`, `plus.borderColor`, `quit.enabled = 0;` (greyed), `hint.visible = 0;`, `box.value`, and `x`, `y`, `width`, `height`. Colours are 0xRRGGBB. On an array element too: `keys[i].backColor = c;`.
 
-[examples/ui](examples/ui): `1_hello.sc` (a button and a message), `2_quit.sc` (a question, a key), `3_textbox.sc`, `4_counter.sc`, `5_options.sc` (a checkbox and a slider), `6_colors.sc` (the properties). [calculator.sc](examples/calculator.sc): a calculator of 17 buttons placed from the screen's size, one function for its keys, coloured through their properties.
+[examples/ui](examples/ui): `1_hello.sc` (a button and a message), `2_quit.sc` (a question, a key), `3_textbox.sc`, `4_counter.sc`, `5_options.sc` (a checkbox and a slider), `6_colors.sc` (the properties). [calculator.sc](examples/calculator.sc): a calculator of 22 buttons placed from the screen's size, with decimals, the square root, %, sine and cosine, one function for its keys, coloured through their properties.
 
 ### Sound files
 
