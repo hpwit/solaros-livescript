@@ -236,7 +236,7 @@ sound, on the board's default audio output.
 
 ### Applications
 
-Buttons, labels, text boxes, checkboxes, sliders, dropdown lists, menus, message boxes and pictures to draw in, drawn and run by the runtime (the compiler's `script_ui.h`) with the look of a classic Windows application, their actions functions of the script. **[The tutorial](docs/ui_tutorial.md)** builds eight applications step by step, from one button to a calculator and a paint application; its scripts are in [examples/ui](examples/ui).
+Buttons, labels, text boxes, checkboxes, sliders, dropdown lists, menus, message boxes and pictures to draw in, drawn and run by the runtime (the compiler's `script_ui.h`) with the look of a classic Windows application or, with `uiTheme(1)`, a console look in the style of LCARS, their actions functions of the script. **[The tutorial](docs/ui_tutorial.md)** builds the applications step by step, from one button to a calculator, a paint application and the console look; its scripts are in [examples/ui](examples/ui).
 
 The tutorial's applications on a 480 x 320 screen (pictures drawn by the library itself, on a computer):
 
@@ -247,9 +247,12 @@ The tutorial's applications on a 480 x 320 screen (pictures drawn by the library
 | ![5. A checkbox and a slider](docs/ui/5_options.png)<br>**5. A checkbox and a slider** · [5_options.sc](examples/ui/5_options.sc) | ![6. Colours and other properties](docs/ui/6_colors.png)<br>**6. Colours and other properties** · [6_colors.sc](examples/ui/6_colors.sc) |
 | ![7. A calculator](docs/ui/7_calculator.png)<br>**7. A calculator** · [calculator.sc](examples/calculator.sc) | ![8. A paint application](docs/ui/8_paint_drawing.png)<br>**8. A paint application** · [paint.sc](examples/paint.sc) |
 | ![Its File menu](docs/ui/8_paint_menu.png)<br>**Its File menu** | ![Its list of shapes](docs/ui/8_paint_list.png)<br>**Its list of shapes** |
+| ![9. The console look](docs/ui/c800_7_calculator.png)<br>**9. The console look** · every example again in [examples/ui/console](examples/ui/console) | ![A panel in the console look](docs/ui/c800_9_panel.png)<br>**A panel in it** · [9_panel.sc](examples/ui/console/9_panel.sc) |
+| ![A question in the console look](docs/ui/c800_2_quit_question.png)<br>**Step 2 in the console look** · [2_quit.sc](examples/ui/console/2_quit.sc) | ![The paint application in the console look](docs/ui/c800_8_paint_menu.png)<br>**Step 8 in the console look** · [8_paint.sc](examples/ui/console/8_paint.sc) |
 
 | | |
 |---|---|
+| `uiTheme(int theme)` | the look of the next `uiBegin()`: 0 classic, 1 console (a black panel in a frame of flat coloured bars joined by rounded elbows, pill buttons, tall capitals), with its colour scheme's defaults |
 | `uiBegin(char *title)` | starts an application: graphic mode, the screen cleared, a title bar (none for `""`) |
 | `int uiButton(x, y, w, h, char *text)`, `uiLabel(...)`, `uiCheckbox(...)` | a widget; its number |
 | `int uiSlider(x, y, w, h, int min, int max)` | a slider |
@@ -267,13 +270,17 @@ The tutorial's applications on a 480 x 320 screen (pictures drawn by the library
 | `int uiValue(int widget)`, `uiSetValue(int widget, int value)` | a checkbox's (0 or 1) or a slider's value |
 | `uiRun()`, `uiQuit()` | draws, waits and calls the functions until `uiQuit()` |
 | `int uiUpdate()` | one round, for a script with a loop of its own: the widget pressed, or -1 |
-| `int uiWidth()`, `int uiHeight()` | the screen's size, to place the widgets |
+| `int uiTop()`, `int uiWidth()`, `int uiHeight()` | the room for the widgets: its first row (under the title bar, or the console's top bar), how far it goes right and down. A widget's `x` counts from its left |
+| `int uiSideButton(char *text)` | a button in the console's side bar (up to 4; a row at the bottom in the classic look); create them first |
+| `int uiColor(int role)`, `uiSetColor(int role, int colour)` | a colour of the look's scheme (0 background, 1 text, 2 button, 3 accent, 4 second, 5 third, 6 alert, 7 quiet, 8 highlight); `uiSetColor()` changes one for the whole application |
 
 - A button is pressed by a touch released on it, by its key, or from the keyboard: the arrows or Tab move a dotted frame from widget to widget, Enter or the space bar presses the one it is on; left and right move a slider. A text box takes what is typed once it is touched or the frame is on it; Enter calls its function.
 - Only what changed is redrawn. At most 48 widgets. Ctrl+C stops `uiRun()`.
-- **Properties**, as in Visual Basic, on the `int` that holds a widget: `plus.text = "Add";`, `plus.textColor = 0xFFFFFF;`, `plus.backColor = 0x2E7D32;`, `plus.borderColor`, `quit.enabled = 0;` (greyed), `hint.visible = 0;`, `box.value`, and `x`, `y`, `width`, `height`. Colours are 0xRRGGBB. On an array element too: `keys[i].backColor = c;`.
+- **Properties**, as in Visual Basic, on the `int` that holds a widget: `plus.text = "Add";`, `plus.textColor = 0xFFFFFF;`, `plus.backColor = 0x2E7D32;`, `plus.borderColor`, `quit.enabled = 0;` (greyed), `hint.visible = 0;`, `box.value`, and `x`, `y`, `width`, `height`, and `align` (where its text sits: 1 left, 2 centre, 3 right; a console button's label at its bottom right). Colours are 0xRRGGBB. On an array element too: `keys[i].backColor = c;`.
 
-[examples/ui](examples/ui): `1_hello.sc` (a button and a message), `2_quit.sc` (a question, a key), `3_textbox.sc`, `4_counter.sc`, `5_options.sc` (a checkbox and a slider), `6_colors.sc` (the properties). [paint.sc](examples/paint.sc): a paint application with File and Help menus, dropdown lists for the shape, the brush's size and the colour, and drawings saved and opened. [calculator.sc](examples/calculator.sc): a calculator of 22 buttons placed from the screen's size, with decimals, the square root, %, sine and cosine, one function for its keys, coloured through their properties.
+The console look's texts are in Antonio (SIL Open Font License; its licence is in the compiler's `src/script_ui_font_console.h`).
+
+[examples/ui/console](examples/ui/console): every example below in the console look, and `9_panel.sc`, a home-control panel whose night mode changes the scheme's accent. [examples/ui](examples/ui): `1_hello.sc` (a button and a message), `2_quit.sc` (a question, a key), `3_textbox.sc`, `4_counter.sc`, `5_options.sc` (a checkbox and a slider), `6_colors.sc` (the properties). [paint.sc](examples/paint.sc): a paint application with File and Help menus, dropdown lists for the shape, the brush's size and the colour, and drawings saved and opened. [calculator.sc](examples/calculator.sc): a calculator of 22 buttons placed from the screen's size, with decimals, the square root, %, sine and cosine, one function for its keys, coloured through their properties.
 
 ### Sound files
 

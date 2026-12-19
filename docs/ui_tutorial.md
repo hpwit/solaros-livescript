@@ -1,6 +1,6 @@
 # Applications with buttons: a tutorial
 
-This tutorial builds small applications for LiveScript on SolarOS, one step at a time: a button, a message, a text box, a counter, options, colours, a calculator, and finally a paint application with menus and dropdown lists. Each step is a complete script of its own in [examples/ui](../examples/ui) (the calculator and the paint application are in [examples](../examples)), and each one adds one idea to the step before.
+This tutorial builds small applications for LiveScript on SolarOS, one step at a time: a button, a message, a text box, a counter, options, colours, a calculator, a paint application with menus and dropdown lists, and finally a second look for all of them. Each step is a complete script of its own in [examples/ui](../examples/ui) (the calculator and the paint application are in [examples](../examples)), and each one adds one idea to the step before.
 
 You need to know how to write and run a script. You don't need to know anything about drawing: the widgets draw themselves, and they work with a touch screen, a keyboard, or both.
 
@@ -14,7 +14,8 @@ You need to know how to write and run a script. You don't need to know anything 
 6. [Colours and other properties](#6-colours-and-other-properties)
 7. [A calculator](#7-a-calculator)
 8. [A paint application: menus, lists, a picture](#8-a-paint-application-menus-lists-a-picture)
-9. [Reference](#reference)
+9. [Another look: the console theme](#9-another-look-the-console-theme)
+10. [Reference](#reference)
 
 ## Before you start
 
@@ -509,6 +510,154 @@ void onQuit(int id)
 }
 ```
 
+## 9. Another look: the console theme
+
+Every example of this tutorial has a version in the console look, in [examples/ui/console](../examples/ui/console): the same names, [1_hello.sc](../examples/ui/console/1_hello.sc) to [8_paint.sc](../examples/ui/console/8_paint.sc), and a panel of controls, [9_panel.sc](../examples/ui/console/9_panel.sc).
+
+![The calculator in the console look, 800 x 480](ui/c800_7_calculator.png)
+
+Every application so far has had the look of a classic desktop. One line before `uiBegin()` gives any of them another one, in the style of the LCARS screens of 1980s science fiction:
+
+```c
+   uiTheme(1);                       // the console look
+   uiBegin("Calculator");
+```
+
+- **A frame of flat coloured bars:** a side bar on the left, joined by rounded **elbows** to a bar along the top and a bar along the bottom, both in segments. The title is at the end of the top bar.
+- **A black panel** with rounded corners, where the widgets are.
+- **Blocks down the side bar**, each with a code number, for decoration.
+- **Pill buttons**, peach unless they have a colour of their own, their labels in black capitals: cream where the keyboard is, darker while pressed.
+- **Tall, narrow capitals** everywhere, in a condensed typeface drawn at its real size (Antonio, under the Open Font License), and no shadows or gradients.
+
+`uiTheme(0)` gives back the classic look. The theme applies from the next `uiBegin()`, so call it first.
+
+### The same widgets, another look
+
+Nothing else changes: the same widgets, functions, keys and properties. Each console version differs from its classic one in three ways only: `uiTheme(1);` before `uiBegin()`, the widgets placed from `uiTop()` instead of a fixed row, and Quit moved to the frame's side bar. Here they are on an 800 x 480 screen:
+
+| | |
+|---|---|
+| ![A button](ui/c800_1_hello.png)<br>**1.** [1_hello.sc](../examples/ui/console/1_hello.sc): a button | ![A message](ui/c800_1_hello_message.png)<br>**1.** Its message: a bracket, the title in its top bar |
+| ![Quit in the side bar](ui/c800_2_quit.png)<br>**2.** [2_quit.sc](../examples/ui/console/2_quit.sc): Quit in the side bar | ![A question](ui/c800_2_quit_question.png)<br>**2.** Its question |
+| ![A text box](ui/c800_3_textbox.png)<br>**3.** [3_textbox.sc](../examples/ui/console/3_textbox.sc): a line under the text, a block caret | ![A counter](ui/c800_4_counter.png)<br>**4.** [4_counter.sc](../examples/ui/console/4_counter.sc): the number large, at the right |
+| ![A switch and a slider](ui/c800_5_options.png)<br>**5.** [5_options.sc](../examples/ui/console/5_options.sc): the checkbox is a switch, the slider a row of cells | ![Greyed](ui/c800_5_options_off.png)<br>**5.** The switch off, the slider greyed |
+| ![Colours](ui/c800_6_colors.png)<br>**6.** [6_colors.sc](../examples/ui/console/6_colors.sc): a label with a colour is a flat block | ![Green](ui/c800_6_colors_green.png)<br>**6.** After Green was pressed |
+| ![The calculator](ui/c800_7_calculator.png)<br>**7.** [7_calculator.sc](../examples/ui/console/7_calculator.sc) | ![An error](ui/c800_7_calculator_error.png)<br>**7.** Dividing by 0 |
+| ![Paint](ui/c800_8_paint_drawing.png)<br>**8.** [8_paint.sc](../examples/ui/console/8_paint.sc) | ![Its menu](ui/c800_8_paint_menu.png)<br>**8.** Its menus are tabs in the top bar |
+| ![Its list](ui/c800_8_paint_list.png)<br>**8.** A dropdown list | ![Save](ui/c800_8_paint_save.png)<br>**8.** The name asked for |
+
+### Laying out for both looks
+
+The frame takes room that the title bar of the classic look does not, so a script that should fit either look asks where the room is:
+
+| | |
+|---|---|
+| `uiTop()` | the first row free for the widgets, under the title bar or the frame's top bar |
+| `uiWidth()`, `uiHeight()` | how far the room goes, right and down |
+
+A widget's `x` counts from the left of that room, so `0` is right of the side bar. The calculator lays itself out from them:
+
+```c
+   int w = uiWidth();
+   int h = uiHeight();
+   int top = uiTop();
+   int displayH = h / 6;
+   int numberTop = top + 8;         // under the caption
+   int gridTop = numberTop + displayH + 16;
+   int cellW = (w - m * 4) / 5;
+   int cellH = (h - gridTop - m * 3) / 4;
+```
+
+The console versions take at most the width they have, so they also fit a 480 x 320 screen:
+
+![The calculator on a 480 x 320 screen](ui/c_7_calculator.png)
+
+### Buttons in the side bar
+
+`uiSideButton("Clear")` puts a button in the frame's side bar: a block of the bar with its label at its bottom right, under the decorative ones. It is a widget like the others, with its function, its key and its properties:
+
+```c
+   int clear = uiSideButton("Clear");
+   int quit = uiSideButton("Quit");
+   clear.backColor = 0xCC6666;
+   quit.backColor = 0xCC9966;
+   uiOnPress(clear, onClear);
+   uiOnPress(quit, onQuit);
+```
+
+Create them first, before laying out the rest. In the classic look they become a row of buttons along the bottom of the window, and `uiHeight()` ends above it. There can be up to four.
+
+### Where a label sits: align
+
+The **`align`** property places a widget's text: 0 automatic, 1 left, 2 centre, 3 right. In the console look, a button with `align = 3` has its label at its bottom right, as the calculator's functions do; a label with `align = 3` is right-aligned, as its number is:
+
+```c
+   result.align = 3;                 // the number at the right
+   keys[i].align = 3;                // SQRT, %, SIN, COS at the bottom right
+```
+
+The number's size comes from its label's height: a label as tall as a sixth of the screen gives large figures.
+
+### The colour scheme
+
+Each look comes with a **colour scheme**: a few colours with a role each. The widgets take their colours from it, so a script in the console look needs no colour at all: buttons are the scheme's button colour, the frame its accent, side buttons its alert colour, then its quiet one.
+
+`uiColor(role)` gives one of the scheme's colours, to colour a widget without writing a colour:
+
+| Role | | Classic look | Console look |
+|---|---|---|---|
+| 0 | background | grey | black |
+| 1 | text | black | near white |
+| 2 | button | grey | peach |
+| 3 | accent | navy | orange |
+| 4 | second | grey | lavender |
+| 5 | third | blue | periwinkle blue |
+| 6 | alert | red | red |
+| 7 | quiet | light grey | tan |
+| 8 | highlight | white | cream |
+
+The scripts give the roles names with `#define`, then use them. The calculator colours its keys this way:
+
+```c
+#define ACCENT 3
+#define SECOND 4
+#define THIRD 5
+```
+
+```c
+      if (c == '=')
+         keys[i].backColor = uiColor(THIRD);
+      else if (c == 'r' || c == 's' || c == 'o' || c == '%')
+         keys[i].backColor = uiColor(SECOND);
+      else if (c != '.' && (c < '0' || c > '9'))
+         keys[i].backColor = uiColor(ACCENT);
+```
+
+A widget's own `backColor` or `textColor` still takes any colour (`0xRRGGBB`), as in step 6.
+
+**`uiSetColor(role, colour)` changes a colour of the scheme for the whole application**: everything that takes it is drawn again in the new colour. The panel below uses it for its night mode, which makes the accent the alert colour, and puts the day's accent back afterwards:
+
+```c
+void onNight(int id)
+{
+   if (night.value == 1)
+      uiSetColor(ACCENT, uiColor(ALERT));
+   else
+      uiSetColor(ACCENT, dayAccent);     // dayAccent = uiColor(ACCENT); at the start
+   ...
+}
+```
+
+![Night mode: the accent is red](ui/c800_9_panel_night.png)
+
+`uiTheme()` puts a look's scheme back to its defaults. In the classic look the scheme's accent is the title bar and what is selected; its greys are drawn as they are.
+
+### A panel of controls
+
+[9_panel.sc](../examples/ui/console/9_panel.sc) is a home-control panel: the rooms' buttons switch their equipment on and off, their colour showing the state (the accent when on, grey when off), and All off and Exit are side buttons.
+
+![The home-control panel](ui/c800_9_panel.png)
+
 ## Reference
 
 **The application**
@@ -516,10 +665,15 @@ void onQuit(int id)
 | | |
 |---|---|
 | `uiBegin(char *title)` | opens the window (no title bar for `""`) |
+| `uiTheme(int theme)` | the look of the next `uiBegin()`: 0 classic, 1 console, with its colour scheme's defaults |
+| `int uiColor(int role)` | a colour of the look's scheme: 0 background, 1 text, 2 button, 3 accent, 4 second, 5 third, 6 alert, 7 quiet, 8 highlight |
+| `uiSetColor(int role, int colour)` | changes a colour of the scheme for the whole application |
+| `int uiTop()` | the first row free for the widgets, under the title bar or the console's top bar |
+| `uiSideButton(char *text)` | a button in the console's side bar (up to 4), or in a row at the bottom in the classic look; create them first |
 | `uiRun()` | shows it and waits, calling the widgets' functions, until `uiQuit()` |
 | `uiQuit()` | makes `uiRun()` return |
 | `int uiUpdate()` | one round of input and drawing, for a script that has a loop of its own instead of `uiRun()`; returns the widget pressed in that round, or -1 |
-| `int uiWidth()`, `int uiHeight()` | the screen's size |
+| `int uiWidth()`, `int uiHeight()` | how far the room for the widgets goes: right, and down |
 
 **The widgets.** Each returns the widget's number, or -1 when there are already 32.
 
