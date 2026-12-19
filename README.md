@@ -236,13 +236,15 @@ sound, on the board's default audio output.
 
 ### Applications
 
-Buttons, labels, checkboxes and sliders, drawn and run by the runtime (the compiler's `script_ui.h`), their actions functions of the script.
+Buttons, labels, text boxes, checkboxes, sliders and message boxes, drawn and run by the runtime (the compiler's `script_ui.h`) with the look of a classic Windows application, their actions functions of the script. The compiler's [tutorial](https://github.com/hpwit/new-parser/blob/main/docs/ui_tutorial.md) builds seven applications step by step; its scripts are in [examples/ui](examples/ui).
 
 | | |
 |---|---|
 | `uiBegin(char *title)` | starts an application: graphic mode, the screen cleared, a title bar (none for `""`) |
 | `int uiButton(x, y, w, h, char *text)`, `uiLabel(...)`, `uiCheckbox(...)` | a widget; its number |
 | `int uiSlider(x, y, w, h, int min, int max)` | a slider |
+| `int uiTextBox(x, y, w, h, char *text)` | a line to type in (63 characters); `uiText(widget)` or `widget.text` is what was typed |
+| `int uiMessage(char *title, char *text, char *buttons)` | a window over the application with up to three buttons (`"Yes\|No"`); waits and returns the one pressed, from 0 |
 | `uiOnPress(int widget, f)` | `f`, a function of the script, `void f(int widget)`, by name: called when the button is pressed, the checkbox toggled, the slider moved |
 | `uiKey(int widget, int key)` | a key that presses it |
 | `uiSetText(int widget, char *text)`, `uiSetNumber(int widget, int n)` | its text |
@@ -251,11 +253,11 @@ Buttons, labels, checkboxes and sliders, drawn and run by the runtime (the compi
 | `int uiUpdate()` | one round, for a script with a loop of its own: the widget pressed, or -1 |
 | `int uiWidth()`, `int uiHeight()` | the screen's size, to place the widgets |
 
-- A button is pressed by a touch released on it, by its key, or from the keyboard: the arrows or Tab move a frame from widget to widget, Enter or the space bar presses the one it is on; left and right move a slider.
+- A button is pressed by a touch released on it, by its key, or from the keyboard: the arrows or Tab move a dotted frame from widget to widget, Enter or the space bar presses the one it is on; left and right move a slider. A text box takes what is typed once it is touched or the frame is on it; Enter calls its function.
 - Only what changed is redrawn. At most 32 widgets. Ctrl+C stops `uiRun()`.
 - **Properties**, as in Visual Basic, on the `int` that holds a widget: `plus.text = "Add";`, `plus.textColor = 0xFFFFFF;`, `plus.backColor = 0x2E7D32;`, `plus.borderColor`, `quit.enabled = 0;` (greyed), `hint.visible = 0;`, `box.value`, and `x`, `y`, `width`, `height`. Colours are 0xRRGGBB. On an array element too: `keys[i].backColor = c;`.
 
-[calculator.sc](examples/calculator.sc): a calculator of 17 buttons placed from the screen's size, one function for its keys, coloured through their properties.
+[examples/ui](examples/ui): `1_hello.sc` (a button and a message), `2_quit.sc` (a question, a key), `3_textbox.sc`, `4_counter.sc`, `5_options.sc` (a checkbox and a slider), `6_colors.sc` (the properties). [calculator.sc](examples/calculator.sc): a calculator of 17 buttons placed from the screen's size, one function for its keys, coloured through their properties.
 
 ### Sound files
 
