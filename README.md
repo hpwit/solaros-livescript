@@ -253,8 +253,9 @@ Buttons, labels, checkboxes and sliders, drawn and run by the runtime (the compi
 
 - A button is pressed by a touch released on it, by its key, or from the keyboard: the arrows or Tab move a frame from widget to widget, Enter or the space bar presses the one it is on; left and right move a slider.
 - Only what changed is redrawn. At most 32 widgets. Ctrl+C stops `uiRun()`.
+- **Properties**, as in Visual Basic, on the `int` that holds a widget: `plus.text = "Add";`, `plus.textColor = 0xFFFFFF;`, `plus.backColor = 0x2E7D32;`, `plus.borderColor`, `quit.enabled = 0;` (greyed), `hint.visible = 0;`, `box.value`, and `x`, `y`, `width`, `height`. Colours are 0xRRGGBB. On an array element too: `keys[i].backColor = c;`.
 
-[calculator.sc](examples/calculator.sc): a calculator of 17 buttons placed from the screen's size, one function for its keys.
+[calculator.sc](examples/calculator.sc): a calculator of 17 buttons placed from the screen's size, one function for its keys, coloured through their properties.
 
 ### Sound files
 

@@ -4,7 +4,8 @@
 // Press the buttons with a finger, or from the keyboard: each has its own
 // key (0 to 9, + - * /, = and c), and the arrows move a frame from button
 // to button, which Enter or the space bar presses. q or the Quit button
-// leaves. The buttons are placed from the screen's size.
+// leaves. The buttons are placed from the screen's size, and coloured
+// through their properties (keys[i].backColor = ...).
 
 // the 16 keys, row by row
 char *faces = "789/456*123-0c=+";
@@ -115,7 +116,23 @@ int main()
       keys[i] = uiButton(m + col * (cellW + m), gridTop + row * (cellH + m), cellW, cellH, one);
       uiOnPress(keys[i], onKey);
       uiKey(keys[i], faces[i]);
+      // the colours, properties of the button: = green, c red, the
+      // operations amber
+      int c = faces[i];
+      if (c == '=')
+         keys[i].backColor = 0x2E7D32;
+      else if (c == 'c')
+         keys[i].backColor = 0xB23A3A;
+      else if (c < '0' || c > '9')
+      {
+         keys[i].backColor = 0x8A5A00;
+         keys[i].textColor = 0xFFE0A0;
+      }
    }
+   // the number, as on a green display
+   result.backColor = 0x0B1F14;
+   result.textColor = 0x7CFC9A;
+   result.borderColor = 0x2E7D32;
    int quit = uiButton(m, h - quitH - m, w - m * 2, quitH, "Quit");
    uiOnPress(quit, onQuit);
    uiKey(quit, 'q');
