@@ -16,6 +16,7 @@
 #include "script_tasks.h"
 #include "script_net.h"
 #include "script_ui.h"
+#include "solar_os_native_audio_abi.h"
 #include "livescript.h"
 #include "font5x7.h"
 
@@ -1743,9 +1744,36 @@ static int uiPortLoad(const char *name, void *data, int max)
     return readContents(path, data, want) ? (int)want : -1;
 }
 
+// A widget was pressed: a short chirp of two rising notes, as a console's
+// keys make, through SolarOS's tone queue. It does not wait, and it is
+// dropped while the audio output is busy (the music, a sound file).
+// uiChime(): -1, the default, chirps in the console look only; 0 never;
+// 1 in both looks.
+static int uiChime = -1;
+
+static void uiPortFeedback(int theme)
+{
+    if (uiChime == 0 || (uiChime < 0 && theme != SCRIPT_UI_THEME_CONSOLE))
+        return;
+    const auto *audio = (const solar_os_native_audio_api_v1_t *)ls.audio;
+    if (audio == NULL || audio->struct_size < offsetof(solar_os_native_audio_api_v1_t, enqueue_tone)
+                                              + sizeof(audio->enqueue_tone) || audio->enqueue_tone == NULL)
+        return;
+    static const solar_os_audio_tone_step_t steps[2] = {{1568U, 28U, 6U}, {2349U, 46U, 0U}};
+    solar_os_audio_tone_request_t request = {};
+    request.steps = steps;
+    request.step_count = 2;
+    request.volume = 30;
+    request.drop_if_busy = true;
+    (void)audio->enqueue_tone(&request, NULL);
+}
+
+static void scriptUiChime(int on) { uiChime = on < 0 ? -1 : on != 0 ? 1 : 0; }
+
 static const ScriptUiPort uiPort = {
     uiPortWidth, uiPortHeight, uiPortFill, NULL, NULL, NULL, uiPortPresent,
     uiPortPointer, uiPortKey, uiPortWait, uiPortBegin, uiPortBlit, uiPortSave, uiPortLoad,
+    uiPortFeedback,
 };
 
 static void bindAll()
@@ -1753,6 +1781,7 @@ static void bindAll()
     // applications (the compiler's script_ui.h) on the script's frame
     scriptSetUiPort(&uiPort);
     registerUiBuiltins();
+    bindFunction((char *)"void", (char *)"uiChime", (char *)"int", (void *)scriptUiChime);
     // the script's tasks and network on SolarOS's services (ports.cpp), and
     // the net... functions (the compiler's script_net.h)
     livescriptPortsInstall();

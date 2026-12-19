@@ -276,6 +276,7 @@ The tutorial's applications on a 480 x 320 screen (pictures drawn by the library
 
 - A button is pressed by a touch released on it, by its key, or from the keyboard: the arrows or Tab move a dotted frame from widget to widget, Enter or the space bar presses the one it is on; left and right move a slider. A text box takes what is typed once it is touched or the frame is on it; Enter calls its function.
 - Only what changed is redrawn. At most 48 widgets. Ctrl+C stops `uiRun()`.
+- **A chirp when a widget is pressed**, in the console look: two short rising notes through SolarOS's tone queue (dropped while the music or a sound file has the audio output). `uiChime(0)` turns it off, `uiChime(1)` gives it to the classic look too, `uiChime(-1)` is the default.
 - **Properties**, as in Visual Basic, on the `int` that holds a widget: `plus.text = "Add";`, `plus.textColor = 0xFFFFFF;`, `plus.backColor = 0x2E7D32;`, `plus.borderColor`, `quit.enabled = 0;` (greyed), `hint.visible = 0;`, `box.value`, and `x`, `y`, `width`, `height`, and `align` (where its text sits: 1 left, 2 centre, 3 right; a console button's label at its bottom right). Colours are 0xRRGGBB. On an array element too: `keys[i].backColor = c;`.
 
 The console look's texts are in Antonio (SIL Open Font License; its licence is in the compiler's `src/script_ui_font_console.h`).
