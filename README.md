@@ -236,7 +236,7 @@ sound, on the board's default audio output.
 
 ### Applications
 
-Buttons, labels, text boxes, checkboxes, sliders and message boxes, drawn and run by the runtime (the compiler's `script_ui.h`) with the look of a classic Windows application, their actions functions of the script. The compiler's [tutorial](https://github.com/hpwit/new-parser/blob/main/docs/ui_tutorial.md) builds seven applications step by step; its scripts are in [examples/ui](examples/ui).
+Buttons, labels, text boxes, checkboxes, sliders, dropdown lists, menus, message boxes and pictures to draw in, drawn and run by the runtime (the compiler's `script_ui.h`) with the look of a classic Windows application, their actions functions of the script. The compiler's [tutorial](https://github.com/hpwit/new-parser/blob/main/docs/ui_tutorial.md) builds eight applications step by step; its scripts are in [examples/ui](examples/ui).
 
 | | |
 |---|---|
@@ -244,6 +244,11 @@ Buttons, labels, text boxes, checkboxes, sliders and message boxes, drawn and ru
 | `int uiButton(x, y, w, h, char *text)`, `uiLabel(...)`, `uiCheckbox(...)` | a widget; its number |
 | `int uiSlider(x, y, w, h, int min, int max)` | a slider |
 | `int uiTextBox(x, y, w, h, char *text)` | a line to type in (63 characters); `uiText(widget)` or `widget.text` is what was typed |
+| `int uiDropdown(x, y, w, h, char *options)` | a list of options (`"Pen\|Line\|Box"`) to choose one from; its value is the number of the one chosen |
+| `int uiMenu(char *title)`, `int uiMenuItem(int menu, char *text)` | a menu in the bar under the title, and a line of it (a widget: `uiOnPress()`, `uiKey()`, properties) |
+| `int uiCanvas(x, y, w, h)` | a picture to draw in: `uiPen(colour, size)`, `uiDraw(canvas, shape, x0, y0, x1, y1)` (1 line, 2 rectangle, 3 ellipse, 4 and 5 filled), `uiPreview(...)`, `uiCanvasClear(canvas, colour)`; in its function `uiPointerX()`, `uiPointerY()`, `uiPointerDown()` |
+| `int uiCanvasSave(int canvas, char *name)`, `int uiCanvasLoad(...)` | the picture in a file next to the script (`name.lsp`) and back; 0, or -1 |
+| `char *uiInput(char *title, char *label, char *initial)` | a window with a line to type in, OK and Cancel |
 | `int uiMessage(char *title, char *text, char *buttons)` | a window over the application with up to three buttons (`"Yes\|No"`); waits and returns the one pressed, from 0 |
 | `uiOnPress(int widget, f)` | `f`, a function of the script, `void f(int widget)`, by name: called when the button is pressed, the checkbox toggled, the slider moved |
 | `uiKey(int widget, int key)` | a key that presses it |
@@ -255,10 +260,10 @@ Buttons, labels, text boxes, checkboxes, sliders and message boxes, drawn and ru
 | `int uiWidth()`, `int uiHeight()` | the screen's size, to place the widgets |
 
 - A button is pressed by a touch released on it, by its key, or from the keyboard: the arrows or Tab move a dotted frame from widget to widget, Enter or the space bar presses the one it is on; left and right move a slider. A text box takes what is typed once it is touched or the frame is on it; Enter calls its function.
-- Only what changed is redrawn. At most 32 widgets. Ctrl+C stops `uiRun()`.
+- Only what changed is redrawn. At most 48 widgets. Ctrl+C stops `uiRun()`.
 - **Properties**, as in Visual Basic, on the `int` that holds a widget: `plus.text = "Add";`, `plus.textColor = 0xFFFFFF;`, `plus.backColor = 0x2E7D32;`, `plus.borderColor`, `quit.enabled = 0;` (greyed), `hint.visible = 0;`, `box.value`, and `x`, `y`, `width`, `height`. Colours are 0xRRGGBB. On an array element too: `keys[i].backColor = c;`.
 
-[examples/ui](examples/ui): `1_hello.sc` (a button and a message), `2_quit.sc` (a question, a key), `3_textbox.sc`, `4_counter.sc`, `5_options.sc` (a checkbox and a slider), `6_colors.sc` (the properties). [calculator.sc](examples/calculator.sc): a calculator of 22 buttons placed from the screen's size, with decimals, the square root, %, sine and cosine, one function for its keys, coloured through their properties.
+[examples/ui](examples/ui): `1_hello.sc` (a button and a message), `2_quit.sc` (a question, a key), `3_textbox.sc`, `4_counter.sc`, `5_options.sc` (a checkbox and a slider), `6_colors.sc` (the properties). [paint.sc](examples/paint.sc): a paint application with File and Help menus, dropdown lists for the shape, the brush's size and the colour, and drawings saved and opened. [calculator.sc](examples/calculator.sc): a calculator of 22 buttons placed from the screen's size, with decimals, the square root, %, sine and cosine, one function for its keys, coloured through their properties.
 
 ### Sound files
 

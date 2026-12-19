@@ -1642,9 +1642,69 @@ static int uiPortPointer(int *x, int *y)
 static int uiPortKey() { return scriptReadKey(); }
 static void uiPortWait(int ms) { scriptDelay(ms > 0 ? (uint32_t)ms : 0); }
 
+// a canvas's picture (RGB565) into the frame
+static void uiPortBlit(int x, int y, int w, int h, const uint16_t *pixels, int pixelStride)
+{
+    if (display == NULL)
+        return;
+    for (int j = 0; j < h; j++)
+    {
+        if (y + j < 0 || y + j >= (int)height)
+            continue;
+        int from = 0, count = w;
+        if (x < 0)
+        {
+            from = -x;
+            count += x;
+        }
+        if (x + w > (int)width)
+            count -= x + w - (int)width;
+        if (count <= 0)
+            continue;
+        const uint16_t *in = pixels + (size_t)j * pixelStride + from;
+        uint16_t *out = display + (size_t)(y + j) * stride + x + from;
+        if (!swappedColors)
+            memcpy(out, in, (size_t)count * sizeof(uint16_t));
+        else
+            for (int i = 0; i < count; i++)
+                out[i] = __builtin_bswap16(in[i]);
+    }
+}
+
+// a file next to the script (a bare name), as loadFile() finds them
+static bool uiPortPath(const char *name, char *path, size_t size)
+{
+    char joined[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    const char *slash = strrchr(scriptPath, '/');
+    const int length = strchr(name, '/') == NULL && slash != NULL
+        ? snprintf(joined, sizeof(joined), "%.*s/%s", (int)(slash - scriptPath), scriptPath, name)
+        : snprintf(joined, sizeof(joined), "%s", name);
+    return length >= 0 && (size_t)length < sizeof(joined) &&
+           ls.storage->resolve_path(ls.storage->context, joined, path, size) == 0;
+}
+
+static int uiPortSave(const char *name, const void *data, int size)
+{
+    char path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    if (size < 0 || !uiPortPath(name, path, sizeof(path)) || ls.storage->replace_file == NULL)
+        return -1;
+    return ls.storage->replace_file(ls.storage->context, path, data, (size_t)size) == 0 ? 0 : -1;
+}
+
+static int uiPortLoad(const char *name, void *data, int max)
+{
+    char path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    uint32_t size = 0;
+    if (max <= 0 || !uiPortPath(name, path, sizeof(path)) ||
+        ls.storage->file_size(ls.storage->context, path, &size) != 0)
+        return -1;
+    const uint32_t want = size < (uint32_t)max ? size : (uint32_t)max;
+    return readContents(path, data, want) ? (int)want : -1;
+}
+
 static const ScriptUiPort uiPort = {
     uiPortWidth, uiPortHeight, uiPortFill, NULL, NULL, NULL, uiPortPresent,
-    uiPortPointer, uiPortKey, uiPortWait, uiPortBegin,
+    uiPortPointer, uiPortKey, uiPortWait, uiPortBegin, uiPortBlit, uiPortSave, uiPortLoad,
 };
 
 static void bindAll()
