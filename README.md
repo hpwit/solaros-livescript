@@ -242,7 +242,7 @@ for ESPLiveScript 2 syntax and shader intrinsics.
 | | |
 |---|---|
 | `compiler/` | the compiler, a pinned git submodule of [hpwit/new-parser](https://github.com/hpwit/new-parser) |
-| `patches/compiler/` | SolarOS changes applied to a staged copy of the compiler source during the build |
+| `patches/compiler/` | SolarOS changes applied to a staged copy of the compiler source during the build (none at the moment: the compiler has them) |
 | `adapter/` | the SolarOS side: `main.cpp` (the command), `platform.cpp` (heap, stdio, C++ lifetimes on the services), `sscanf.cpp`, `idf/` (the ESP-IDF names the compiler uses) |
 | `module.toml` | the package manifest |
 | `build.py`, `CMakeLists.txt` | the build, after SolarOS's Lua module |
