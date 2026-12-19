@@ -1522,6 +1522,11 @@ static uint32_t scriptRand(uint32_t n)
 // own pixels are, shown by updateDisplay(), pressed by the touch screen and
 // the keys the script would read.
 
+// what was drawn since the last present (x1 < x0: nothing)
+static int uiDirtyX0 = 0, uiDirtyY0 = 0, uiDirtyX1 = -1, uiDirtyY1 = -1;
+// the finger, as the widgets were last told
+static int uiDown = 0, uiX = 0, uiY = 0;
+
 static void uiPortBegin()
 {
     if (display == NULL)
@@ -1529,6 +1534,28 @@ static void uiPortBegin()
     // only what changed is drawn: with two frame buffers, the next frame
     // starts as a copy of the one shown
     keepFrame = true;
+    uiDirtyX1 = uiDirtyY1 = -1;
+    uiDown = uiX = uiY = 0;
+}
+
+static void uiPortDirty(int x, int y, int w, int h)
+{
+    if (uiDirtyX1 < uiDirtyX0)
+    {
+        uiDirtyX0 = x;
+        uiDirtyY0 = y;
+        uiDirtyX1 = x + w - 1;
+        uiDirtyY1 = y + h - 1;
+        return;
+    }
+    if (x < uiDirtyX0)
+        uiDirtyX0 = x;
+    if (y < uiDirtyY0)
+        uiDirtyY0 = y;
+    if (x + w - 1 > uiDirtyX1)
+        uiDirtyX1 = x + w - 1;
+    if (y + h - 1 > uiDirtyY1)
+        uiDirtyY1 = y + h - 1;
 }
 
 static int uiPortWidth() { return (int)width; }
@@ -1561,17 +1588,95 @@ static void uiPortFill(int x, int y, int w, int h, uint32_t rgb)
         for (int i = 0; i < w; i++)
             row[i] = c;
     }
+    uiPortDirty(x, y, w, h);
 }
 
-static void uiPortPresent() { scriptUpdateDisplay(); }
+// What was drawn, to the screen. With gfx (a frame of the script's own,
+// converted for blit_raster()), only the rectangle that changed is
+// converted and sent: SolarOS sends the display the tiles it covers, not
+// the whole frame, which is what makes a pen follow the finger on an SPI
+// panel. The other paths (the panel's frame buffer, leased frames) present
+// the frame as updateDisplay() does.
+static void uiPortPresent()
+{
+    if (direct || leasedPixels != NULL || surface == NULL || frame == NULL || rgb888 == NULL)
+    {
+        uiDirtyX1 = uiDirtyY1 = -1;
+        scriptUpdateDisplay();
+        return;
+    }
+    livescriptStopIfRequested();
+    if (uiDirtyX1 < uiDirtyX0 || uiDirtyY1 < uiDirtyY0)
+        return;
+    const int x0 = uiDirtyX0, y0 = uiDirtyY0, w = uiDirtyX1 - uiDirtyX0 + 1, h = uiDirtyY1 - uiDirtyY0 + 1;
+    uiDirtyX1 = uiDirtyY1 = -1;
+    const bool swap = wireOrder || swappedColors;
+    for (int j = 0; j < h; j++)
+    {
+        const uint16_t *in = frame + (size_t)(y0 + j) * width + x0;
+        uint8_t *out = rgb888 + ((size_t)(y0 + j) * width + x0) * 3;
+        for (int i = 0; i < w; i++)
+        {
+            const uint16_t c = swap ? __builtin_bswap16(in[i]) : in[i];
+            const uint8_t r = (uint8_t)((c >> 11) & 31), g = (uint8_t)((c >> 5) & 63), b = (uint8_t)(c & 31);
+            *out++ = (uint8_t)((r << 3) | (r >> 2));
+            *out++ = (uint8_t)((g << 2) | (g >> 4));
+            *out++ = (uint8_t)((b << 3) | (b >> 2));
+        }
+    }
+    // the whole frame is in rgb888 for a redraw (presentSoftwareFrame()),
+    // without the texts of a drawText() before the application began
+    textCount = 0;
+    lastSoftwareTextCount = 0;
+    softwareFrameReady = true;
+    solar_os_gfx_raster_t raster = {};
+    raster.pixels = rgb888 + ((size_t)y0 * width + x0) * 3;
+    raster.pixels_size = ((size_t)(h - 1) * width + w) * 3;
+    raster.width = (uint16_t)w;
+    raster.height = (uint16_t)h;
+    raster.stride = (size_t)width * 3;
+    raster.format = SOLAR_OS_GFX_RASTER_RGB888;
+    (void)ls.gfx->blit_raster(surface, &raster, x0, y0, w, h, NULL);
+    ls.gfx->present(surface);
+}
 
+// The finger for the widgets: the session's pointer events one press or
+// release at a time (the moves between two of them together). The widgets
+// act on a press followed by a release: read all at once, as touched()
+// does, two quick taps made while a frame was drawn were one press.
 static int uiPortPointer(int *x, int *y)
 {
-    pollTouch();
-    touchSeen();
-    *x = touchLastX;
-    *y = touchLastY;
-    return touchDown;
+    livescriptStopIfRequested();
+    for (int i = 0; i < 64 && canReadPointer(); i++)
+    {
+        solar_os_native_foreground_pointer_v1_t pointer = {};
+        bool available = false;
+        if (ls.foreground->read_pointer(&pointer, &available) != 0 || !available)
+            break;
+        if (pointer.reset)
+        {
+            uiDown = 0;
+            break;
+        }
+        if (pointer.mode != SOLAR_OS_NATIVE_POINTER_ABSOLUTE)
+            continue;
+        uiX = pointer.x;
+        uiY = pointer.y;
+        if (pointer.action == SOLAR_OS_NATIVE_POINTER_PRESS)
+        {
+            // reported before anything that follows it
+            uiDown = 1;
+            break;
+        }
+        if (pointer.action == SOLAR_OS_NATIVE_POINTER_RELEASE)
+        {
+            uiDown = 0;
+            break;
+        }
+    }
+    *x = uiX;
+    *y = uiY;
+    return uiDown;
 }
 
 static int uiPortKey() { return scriptReadKey(); }
@@ -1603,6 +1708,7 @@ static void uiPortBlit(int x, int y, int w, int h, const uint16_t *pixels, int p
         else
             for (int i = 0; i < count; i++)
                 out[i] = __builtin_bswap16(in[i]);
+        uiPortDirty(x + from, y + j, count, 1);
     }
 }
 
