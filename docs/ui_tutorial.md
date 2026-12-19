@@ -598,6 +598,14 @@ The **`align`** property places a widget's text: 0 automatic, 1 left, 2 centre, 
 
 The number's size comes from its label's height: a label as tall as a sixth of the screen gives large figures.
 
+### A chirp, and its switch
+
+In the console look, LiveScript plays a short chirp of two rising notes each time a widget is pressed. The frame's top left block is its switch: it says **SOUND ON** or **SOUND OFF**, and a touch on it turns the chirp off and on.
+
+![The switch says SOUND OFF](ui/c800_1_hello_sound_off.png)
+
+A script can set it too: `uiChime(0)` turns the chirp off, `uiChime(1)` gives it to the classic look as well, and `uiChime(-1)` is the default (the console look only). The chirp is skipped while the music or a sound file is playing, and a board without a speaker stays silent.
+
 ### The colour scheme
 
 Each look comes with a **colour scheme**: a few colours with a role each. The widgets take their colours from it, so a script in the console look needs no colour at all: buttons are the scheme's button colour, the frame its accent, side buttons its alert colour, then its quiet one.
@@ -668,6 +676,7 @@ void onNight(int id)
 | `uiTheme(int theme)` | the look of the next `uiBegin()`: 0 classic, 1 console, with its colour scheme's defaults |
 | `int uiColor(int role)` | a colour of the look's scheme: 0 background, 1 text, 2 button, 3 accent, 4 second, 5 third, 6 alert, 7 quiet, 8 highlight |
 | `uiSetColor(int role, int colour)` | changes a colour of the scheme for the whole application |
+| `uiChime(int on)` | the chirp when a widget is pressed: -1 in the console look only (the default), 0 never, 1 in both looks |
 | `int uiTop()` | the first row free for the widgets, under the title bar or the console's top bar |
 | `uiSideButton(char *text)` | a button in the console's side bar (up to 4), or in a row at the bottom in the classic look; create them first |
 | `uiRun()` | shows it and waits, calling the widgets' functions, until `uiQuit()` |
