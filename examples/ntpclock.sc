@@ -266,6 +266,10 @@ int main()
       {
          askTime();
          lastAsk = millis();
+         // askTime() took time and moved millisAtSync: `now`, sampled
+         // before it, would be earlier than the sync, and now - millisAtSync
+         // (unsigned) 49 days
+         now = lastAsk;
       }
       if (synced == 0)
       {

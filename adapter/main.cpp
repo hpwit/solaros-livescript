@@ -1218,10 +1218,15 @@ bool livescriptPollKeyboard()
 // display session), touched() stays 0.
 
 static int touchDown = 0, touchLastX = 0, touchLastY = 0;
-// A tap can come and go between two looks (a frame drawn in between):
-// touched() still sees it down once, then its release applies.
-static int touchUnseen = 0;          // pressed, not yet reported by touched()
-static int touchReleasePending = 0;  // released while unseen
+// A tap can come and go between two looks (a frame drawn in between), and a
+// script may check several controls one after the other (touchIn() for each
+// key of a game pad): a press stays down until it has been reported, and
+// then for TOUCH_HOLD_US more, so that every control checked in that round
+// sees it. Its release applies after that.
+static const int64_t TOUCH_HOLD_US = 120000;
+static int touchUnseen = 0;          // pressed, not yet reported
+static int touchReleasePending = 0;  // released before the hold was over
+static int64_t touchSeenAtUs = 0;    // when the press was first reported
 
 static bool canReadPointer()
 {
@@ -1230,100 +1235,23 @@ static bool canReadPointer()
                                             + sizeof(fg->read_pointer) && fg->read_pointer != NULL;
 }
 
-// One finger event, from either source below.
-static void touchEvent(int x, int y, bool press, bool release)
+static bool touchHeld()
 {
-    touchLastX = x;
-    touchLastY = y;
-    if (press)
-    {
-        touchDown = touchUnseen = 1;
-        touchReleasePending = 0;
-    }
-    else if (release)
-    {
-        if (touchUnseen)
-            touchReleasePending = 1;
-        else
-            touchDown = 0;
-    }
+    return touchUnseen || ls.time->now_us() - touchSeenAtUs < TOUCH_HOLD_US;
 }
 
 static void touchLost() { touchDown = touchUnseen = touchReleasePending = 0; }
 
-// Firmware whose LiveScript launcher has no pointer events (SolarOS 4.19.7
-// and before): read_pointer() answers NOT_SUPPORTED, and the touch panel is
-// captured directly (input.pointer_open), as LiveScript 0.9 did, until the
-// script ends or leaves the foreground. Its places are in panel pixels: the
-// screen's on the boards whose panel and display are turned alike.
-static bool pointerQueueMissing = false;
-static solar_os_native_handle_t touchPanel = 0;
-
-static bool canCapturePanel()
-{
-    const auto *in = ls.input;
-    return in != NULL && in->struct_size >= offsetof(solar_os_native_input_api_v1_t, pointer_close)
-                                            + sizeof(in->pointer_close) && in->pointer_close != NULL;
-}
-
-static void pollTouchPanel()
-{
-    if (touchPanel == 0)
-    {
-        for (size_t i = 0; i < ls.input->source_count(); i++)
-        {
-            solar_os_input_source_info_t info;
-            if (!ls.input->source_get(i, &info) || !info.ready ||
-                (info.capabilities & SOLAR_OS_INPUT_CAP_POINTER_ABSOLUTE) == 0)
-                continue;
-            // INVALID_STATE while a finger is down: tried again next time
-            if (ls.input->pointer_open(info.name, &touchPanel) == 0)
-                break;
-            touchPanel = 0;
-        }
-        if (touchPanel == 0)
-            return;
-    }
-    solar_os_input_pointer_sample_t sample;
-    bool reset = false;
-    for (int i = 0; i < 64 && ls.input->pointer_read(touchPanel, &sample, &reset) == 0; i++)
-    {
-        if (reset)
-        {
-            touchLost();
-            continue;
-        }
-        const solar_os_input_pointer_event_t &e = sample.event;
-        if (e.mode == SOLAR_OS_INPUT_POINTER_ABSOLUTE)
-            touchEvent(e.x, e.y, e.action == SOLAR_OS_INPUT_POINTER_PRESS,
-                       e.action == SOLAR_OS_INPUT_POINTER_RELEASE);
-    }
-    if (reset)
-        touchLost();
-}
-
-static void closeTouchPanel()
-{
-    if (touchPanel != 0)
-        (void)ls.input->pointer_close(touchPanel);
-    touchPanel = 0;
-}
-
 // Everything the queue holds, then a stop check: each touch function is a
 // place where Ctrl+C ends the script, even in a loop that only reads them.
-// settle: touched() or touchIn() is looking; a release kept for it applies.
-static void pollTouch(bool settle = false)
+static void pollTouch()
 {
     livescriptStopIfRequested();
-    if (settle && touchReleasePending && !touchUnseen)
+    // a release kept until the press had been seen long enough
+    if (touchReleasePending && !touchHeld())
     {
         touchReleasePending = 0;
         touchDown = 0;
-    }
-    if (pointerQueueMissing)
-    {
-        pollTouchPanel();
-        return;
     }
     if (!canReadPointer())
         return;
@@ -1331,39 +1259,46 @@ static void pollTouch(bool settle = false)
     {
         solar_os_native_foreground_pointer_v1_t pointer = {};
         bool available = false;
-        const int result = ls.foreground->read_pointer(&pointer, &available);
-        if (result == SOLAR_OS_NATIVE_ERROR_NOT_SUPPORTED && canCapturePanel())
-        {
-            pointerQueueMissing = true;
-            pollTouchPanel();
-            return;
-        }
-        if (result != 0 || !available)
+        if (ls.foreground->read_pointer(&pointer, &available) != 0 || !available)
             break;
         if (pointer.reset)
         {
             touchLost();
             continue;
         }
-        if (pointer.mode == SOLAR_OS_NATIVE_POINTER_ABSOLUTE)
-            touchEvent(pointer.x, pointer.y, pointer.action == SOLAR_OS_NATIVE_POINTER_PRESS,
-                       pointer.action == SOLAR_OS_NATIVE_POINTER_RELEASE);
+        if (pointer.mode != SOLAR_OS_NATIVE_POINTER_ABSOLUTE)
+            continue;
+        touchLastX = pointer.x;
+        touchLastY = pointer.y;
+        if (pointer.action == SOLAR_OS_NATIVE_POINTER_PRESS)
+        {
+            touchDown = touchUnseen = 1;
+            touchReleasePending = 0;
+        }
+        else if (pointer.action == SOLAR_OS_NATIVE_POINTER_RELEASE)
+        {
+            if (touchHeld())
+                touchReleasePending = 1;
+            else
+                touchDown = 0;
+        }
     }
 }
 
-// touched() or touchIn() has reported the press
-static void touchSeen() { touchUnseen = 0; }
-
-static void resetTouch()
+// touched() or touchIn() reports the press: the hold starts
+static void touchSeen()
 {
-    closeTouchPanel();
-    pointerQueueMissing = false;
-    touchDown = touchLastX = touchLastY = touchUnseen = touchReleasePending = 0;
+    if (touchUnseen)
+    {
+        touchUnseen = 0;
+        touchSeenAtUs = ls.time->now_us();
+    }
 }
+
+static void resetTouch() { touchDown = touchLastX = touchLastY = touchUnseen = touchReleasePending = 0; }
 
 int livescriptPauseDisplay()
 {
-    closeTouchPanel();   // the panel back to the app in front
     if (lease == 0)
         return 0;
     // Keep the frame buffers at their current addresses while the script
@@ -1403,7 +1338,7 @@ static int scriptTouched()
 {
     if (fromTask("touched"))
         return 0;
-    pollTouch(true);
+    pollTouch();
     touchSeen();
     return touchDown;
 }
@@ -1442,7 +1377,7 @@ static int scriptTouchIn(int x0, int y0, int x1, int y1)
 {
     if (fromTask("touchIn"))
         return 0;
-    pollTouch(true);
+    pollTouch();
     touchSeen();
     return touchDown && touchLastX >= x0 && touchLastX < x1 && touchLastY >= y0 && touchLastY < y1;
 }
@@ -1632,7 +1567,7 @@ static void uiPortPresent() { scriptUpdateDisplay(); }
 
 static int uiPortPointer(int *x, int *y)
 {
-    pollTouch(true);
+    pollTouch();
     touchSeen();
     *x = touchLastX;
     *y = touchLastY;
