@@ -437,7 +437,7 @@ void setPen()
 | 4 | a filled rectangle |
 | 5 | a filled ellipse |
 
-**The picture's function is called while a finger moves on it, and once more when it lifts.** Three functions say where it is:
+**The picture's function runs when a finger presses, moves, or lifts.** It also runs when the gesture is cancelled, so Paint can discard an unfinished shape.
 
 ```c
 void onCanvas(int id)
@@ -445,7 +445,13 @@ void onCanvas(int id)
    int x = uiPointerX();           // where the finger is, in the picture
    int y = uiPointerY();
    int tool = shape.value;         // 0 the pen, then uiDraw()'s shapes 1 to 5
-   if (uiPointerDown() == 1)
+   int pointer = uiPointerDown();
+   if (pointer < 0)
+   {
+      drawing = 0;
+      return;
+   }
+   if (pointer == 1)
    {
       if (drawing == 0)
       {
@@ -460,13 +466,16 @@ void onCanvas(int id)
          uiDraw(canvas, 1, lastX, lastY, x, y);   // the pen: a line from where it was
          lastX = x;
          lastY = y;
+         changed = 1;
       }
       else
          uiPreview(canvas, tool, startX, startY, x, y);   // shown, not drawn yet
    }
-   else
+   else if (drawing == 1)
    {
-      if (tool != 0)
+      if (tool == 0)
+         uiDraw(canvas, 1, lastX, lastY, x, y);
+      else
          uiDraw(canvas, tool, startX, startY, x, y);      // lifted: drawn
       drawing = 0;
       changed = 1;
@@ -725,7 +734,7 @@ void onNight(int id)
 | `uiPreview(canvas, shape, x0, y0, x1, y1)` | the same shape shown over the picture, until the next `uiPreview()` or `uiDraw()` |
 | `uiCanvasClear(canvas, int colour)` | the whole picture one colour |
 | `int uiCanvasSave(canvas, char *name)`, `int uiCanvasLoad(canvas, char *name)` | the picture to a file and back; 0, or -1 |
-| `int uiPointerX()`, `int uiPointerY()`, `int uiPointerDown()` | in a picture's function: where the finger is in it, and 1 while it is down |
+| `int uiPointerX()`, `int uiPointerY()`, `int uiPointerDown()` | in a picture's function: the finger's coordinates, and 1 while down, 0 on release, or -1 if the gesture is cancelled |
 
 **The keyboard**
 

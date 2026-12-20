@@ -292,7 +292,7 @@ On SolarOS's audio file player (the `media.audio` service).
 | `int playSound(char *file, int volume)` | starts a WAV or MP3 file (MP3 when the firmware has the codecs) in the background. A bare name is next to the script, as with `loadFile()`. Volume 0 to 100, or -1 for the board's own volume. Returns 0 on start, -1 if the file is missing or unplayable or the output is busy |
 | `stopSound()`, `int soundPlaying()` | stops it; 1 while it plays |
 
-- One file at a time: `playSound()` stops the one playing. It plays on a worker of the thread service, pinned to core 0, pauses while another app is in front, and stops when the script ends. `playSound()` returns once the audio output has opened for the file (or refused it): at most 2 s. `playSound()` and `stopSound()` can be called from the script's tasks: they are serialized.
+- One file at a time: `playSound()` stops the one playing. It plays on a worker of the thread service, pinned to core 0, pauses while another app is in front, and stops when the script ends. `playSound()` waits up to 2 s for the first successful write to the audio output. `playSound()` and `stopSound()` can be called from the script's tasks: they are serialized.
 - The board has one audio output: while the synthesizer plays (`playMusic()`, a held `noteOn()`), a file cannot, and `playSound()` returns -1. Stop the music first.
 
 [sounds.sc](examples/sounds.sc) plays [chime.wav](examples/chime.wav) at a tap or `s` while a ball bounces; `m` starts and stops the music.
@@ -306,7 +306,7 @@ for ESPLiveScript 2 syntax and shader intrinsics.
 | | |
 |---|---|
 | `compiler/` | the compiler, a pinned git submodule of [hpwit/new-parser](https://github.com/hpwit/new-parser) |
-| `patches/compiler/` | SolarOS changes applied to a staged copy of the compiler source during the build (none at the moment: the compiler has them) |
+| `patches/compiler/` | SolarOS changes applied to a staged copy of the compiler source during the build |
 | `adapter/` | the SolarOS side: `main.cpp` (the command), `platform.cpp` (heap, stdio, C++ lifetimes on the services), `sscanf.cpp`, `idf/` (the ESP-IDF names the compiler uses) |
 | `module.toml` | the package manifest |
 | `build.py`, `CMakeLists.txt` | the build, after SolarOS's Lua module |

@@ -59,7 +59,7 @@ void onPen(int id)
    setPen();
 }
 
-// A finger on the picture: called while it moves, and once when it lifts.
+// A finger on the picture: called while it moves, lifts or is cancelled.
 // The first list's options are in the order of uiDraw()'s shapes: 0 the
 // pen, then 1 a line, 2 a rectangle, 3 an ellipse, 4 and 5 the filled ones.
 void onCanvas(int id)
@@ -67,7 +67,13 @@ void onCanvas(int id)
    int x = uiPointerX();
    int y = uiPointerY();
    int tool = shape.value;
-   if (uiPointerDown() == 1)
+   int pointer = uiPointerDown();
+   if (pointer < 0)
+   {
+      drawing = 0;
+      return;
+   }
+   if (pointer == 1)
    {
       if (drawing == 0)
       {
@@ -83,14 +89,17 @@ void onCanvas(int id)
          uiDraw(canvas, 1, lastX, lastY, x, y);
          lastX = x;
          lastY = y;
+         changed = 1;
       }
       else
          uiPreview(canvas, tool, startX, startY, x, y);   // shown, not drawn yet
    }
-   else
+   else if (drawing == 1)
    {
       // lifted: the shape is drawn
-      if (tool != 0)
+      if (tool == 0)
+         uiDraw(canvas, 1, lastX, lastY, x, y);
+      else
          uiDraw(canvas, tool, startX, startY, x, y);
       drawing = 0;
       changed = 1;
