@@ -2049,7 +2049,7 @@ static int run(const char *name)
     }
     livescriptPortsBegin();
     livescriptSoundBegin(ls.voice);
-    livescriptClipsBegin(ls.audio);
+    livescriptClipsBegin(ls.audio, ls.routes);
     livescriptSetRunning(&exec.exe);
     livescriptEnableSuspend();
     // main() returning (or stopped) stops its tasks and closes its sockets

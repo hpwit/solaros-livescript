@@ -249,6 +249,7 @@ The tutorial's applications on a 480 x 320 screen (pictures drawn by the library
 | ![Its File menu](docs/ui/8_paint_menu.png)<br>**Its File menu** | ![Its list of shapes](docs/ui/8_paint_list.png)<br>**Its list of shapes** |
 | ![9. The console look](docs/ui/c800_7_calculator.png)<br>**9. The console look** · every example again in [examples/ui/console](examples/ui/console) | ![A panel in the console look](docs/ui/c800_9_panel.png)<br>**A panel in it** · [9_panel.sc](examples/ui/console/9_panel.sc) |
 | ![A question in the console look](docs/ui/c800_2_quit_question.png)<br>**Step 2 in the console look** · [2_quit.sc](examples/ui/console/2_quit.sc) | ![The paint application in the console look](docs/ui/c800_8_paint_menu.png)<br>**Step 8 in the console look** · [8_paint.sc](examples/ui/console/8_paint.sc) |
+| ![10. A gallery](docs/ui/10_gallery_chosen.png)<br>**10. Pictures and a list** · [10_gallery.sc](examples/ui/10_gallery.sc) | ![The compact look](docs/ui/k_8_paint_list.png)<br>**The compact look** (`uiTheme(2)`) |
 
 | | |
 |---|---|
@@ -290,12 +291,19 @@ On SolarOS's audio file player (the `media.audio` service).
 | | |
 |---|---|
 | `int playSound(char *file, int volume)` | starts a WAV or MP3 file (MP3 when the firmware has the codecs) in the background. A bare name is next to the script, as with `loadFile()`. Volume 0 to 100, or -1 for the board's own volume. Returns 0 on start, -1 if the file is missing or unplayable or the output is busy |
+| `int soundVolume(int volume)` | changes the volume of the file playing, at once (0 to 100), on the output device it opened; when the script ends that device goes back to the board's own volume. Returns 0, or -1 when no file plays or the firmware cannot change it |
 | `stopSound()`, `int soundPlaying()` | stops it; 1 while it plays |
 
 - One file at a time: `playSound()` stops the one playing. It plays on a worker of the thread service, pinned to core 0, pauses while another app is in front, and stops when the script ends. `playSound()` returns once the audio output has opened for the file (or refused it): at most 2 s. `playSound()` and `stopSound()` can be called from the script's tasks: they are serialized.
-- The board has one audio output: while the synthesizer plays (`playMusic()`, a held `noteOn()`), a file cannot, and `playSound()` returns -1. Stop the music first.
+- The board has one audio output: while the synthesizer plays (`playMusic()`, a held `noteOn()`), a file cannot, and `playSound()` returns -1. Stop the music first. A short tone of the tone queue (an application's press chirp) is waited for: `playSound()` starts the file once it is over.
 
 [sounds.sc](examples/sounds.sc) plays [chime.wav](examples/chime.wav) at a tap or `s` while a ball bounces; `m` starts and stops the music.
+
+[examples/player](examples/player): a WAV player with a playlist (`uiList()`), a cover for each track (`uiImage()`, BMP files), Back, Play, Stop and Next, and a volume slider that changes the track playing (`soundVolume()`); the tracks follow one another. In the three looks: [player.sc](examples/player/player.sc) (console), [player_classic.sc](examples/player/player_classic.sc) and [player_compact.sc](examples/player/player_compact.sc) (laid out from `uiRowHeight()`). The music is CC0 ([CREDITS.txt](examples/player/CREDITS.txt)). Copy the folder to the board and run `livescript run player/player.sc`.
+
+| | | |
+|---|---|---|
+| ![The player, console look](docs/ui/c_player.png) | ![The player, classic look](docs/ui/player.png) | ![The player, compact look](docs/ui/k_player.png) |
 
 See the [language reference](https://github.com/hpwit/new-parser#readme) and
 [shader guide](https://github.com/hpwit/new-parser/blob/main/docs/shaders.md)

@@ -11,9 +11,18 @@
 // main() and the script's tasks may call these at the same time: starting,
 // stopping and replacing a file are serialized by one mutex, so that a
 // worker is joined once (SolarOS frees it on join).
+//
+// A tone of the tone queue (an application's press chirp) holds the output
+// while it sounds: playSound() waits for the queue to be quiet, and tries
+// again while the output is still taken, for up to START_RETRY_MS.
+// soundVolume() changes the volume of the file playing at once, on the
+// output device it opened (media.audio.routes); when the script ends, that
+// device goes back to the board's own volume.
 #include "livescript.h"
 #include "binding.h"
 #include "solar_os_native_audio_abi.h"
+#include "solar_os_native_audio_routes_abi.h"
+#include <stddef.h>
 #include <string.h>
 
 void livescriptStopIfRequested();
@@ -23,8 +32,17 @@ bool livescriptScriptFile(const char *name, char *out, size_t size);
 
 // how long playSound() waits to know that the file plays
 static const int START_TIMEOUT_MS = 2000;
+// how long it waits for the tone queue, and tries again while the output is
+// taken (a chirp: about 80 ms)
+static const int TONE_WAIT_MS = 300;
+static const int START_RETRY_MS = 600;
 
 static const solar_os_native_audio_api_v1_t *audio = NULL;
+static const solar_os_native_audio_routes_api_v1_t *routes = NULL;
+// the output device the file opened, for soundVolume(); written by the
+// worker before clipStarted
+static char clipDevice[SOLAR_OS_AUDIO_DEVICE_ID_MAX];
+static bool volumeChanged = false; // that device's volume to put back at the end
 static void *clipMutex = NULL;    // start, stop, replacement: one at a time
 static void *worker = NULL;       // under clipMutex
 static char clipPath[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
@@ -52,12 +70,18 @@ static bool shouldPause(void *user)
 static void deviceOpened(bool capture, const char *id, const char *captureStream, const char *playbackStream,
                          void *user)
 {
-    (void)id;
     (void)captureStream;
     (void)playbackStream;
     (void)user;
     if (!capture)
+    {
+        if (id != NULL && id[0] != 0)
+        {
+            strncpy(clipDevice, id, sizeof(clipDevice) - 1);
+            clipDevice[sizeof(clipDevice) - 1] = 0;
+        }
         __atomic_store_n(&clipStarted, true, __ATOMIC_RELEASE);
+    }
 }
 
 // Samples went to the output: the same, for a firmware that does not
@@ -102,6 +126,23 @@ static void stopClipLocked()
     __atomic_store_n(&clipPlaying, false, __ATOMIC_RELEASE);
 }
 
+// until the tone queue is quiet (a chirp over), at most TONE_WAIT_MS
+static void waitTones()
+{
+    if (!HAS(audio, tone_status) ||
+        audio->struct_size < offsetof(solar_os_native_audio_api_v1_t, tone_status) + sizeof(audio->tone_status))
+        return;
+    for (int waited = 0; waited < TONE_WAIT_MS; waited += 5)
+    {
+        solar_os_audio_tone_queue_status_t status;
+        memset(&status, 0, sizeof(status));
+        audio->tone_status(&status);
+        if (!status.playing && status.queued == 0)
+            return;
+        ls.time->sleep_ms(5);
+    }
+}
+
 // The file started under clipMutex: 0 once it plays (or has played: a file
 // shorter than the wait), below 0 when it cannot, with play()'s result in
 // *error.
@@ -121,36 +162,46 @@ static int startClipLocked(const char *name, int volume, int *error)
     if (audio->probe(clipPath, SOLAR_OS_AUDIO_FORMAT_AUTO, &clipFormat, &info) != 0 ||
         clipFormat == SOLAR_OS_AUDIO_FORMAT_AUTO)
         return -3;
-    __atomic_store_n(&clipCancel, false, __ATOMIC_RELEASE);
-    __atomic_store_n(&clipStarted, false, __ATOMIC_RELEASE);
-    __atomic_store_n(&clipResult, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&clipPlaying, true, __ATOMIC_RELEASE);
-    if (ls.thread->worker_start(&worker, clipEntry, NULL, 6144, 0) != 0)
+    for (int tried = 0;; tried += 50)
     {
-        worker = NULL;
-        __atomic_store_n(&clipPlaying, false, __ATOMIC_RELEASE);
-        return -4;
-    }
-    // Until the output has opened (it plays), or play() has returned: a
-    // refusal (the synthesizer has the output), or a file already over.
-    for (int waited = 0; waited < START_TIMEOUT_MS; waited += 5)
-    {
-        if (__atomic_load_n(&clipStarted, __ATOMIC_ACQUIRE) || !__atomic_load_n(&clipPlaying, __ATOMIC_ACQUIRE))
-            break;
-        ls.time->sleep_ms(5);
-    }
-    if (__atomic_load_n(&clipStarted, __ATOMIC_ACQUIRE))
-        return 0;
-    if (!__atomic_load_n(&clipPlaying, __ATOMIC_ACQUIRE))
-    {
+        // a chirp of the tone queue first: it holds the output while it sounds
+        waitTones();
+        __atomic_store_n(&clipCancel, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&clipStarted, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&clipResult, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&clipPlaying, true, __ATOMIC_RELEASE);
+        if (ls.thread->worker_start(&worker, clipEntry, NULL, 6144, 0) != 0)
+        {
+            worker = NULL;
+            __atomic_store_n(&clipPlaying, false, __ATOMIC_RELEASE);
+            return -4;
+        }
+        // Until the output has opened (it plays), or play() has returned: a
+        // refusal (the output taken), or a file already over.
+        for (int waited = 0; waited < START_TIMEOUT_MS; waited += 5)
+        {
+            if (__atomic_load_n(&clipStarted, __ATOMIC_ACQUIRE) || !__atomic_load_n(&clipPlaying, __ATOMIC_ACQUIRE))
+                break;
+            ls.time->sleep_ms(5);
+        }
+        if (__atomic_load_n(&clipStarted, __ATOMIC_ACQUIRE))
+            return 0;
+        if (__atomic_load_n(&clipPlaying, __ATOMIC_ACQUIRE))
+        {
+            // neither started nor refused in time: not left running unknown
+            stopClipLocked();
+            return -6;
+        }
         // play() is over without a sound: its result says why
         *error = __atomic_load_n(&clipResult, __ATOMIC_ACQUIRE);
         stopClipLocked();
-        return *error == 0 ? 0 : -5;
+        if (*error == 0)
+            return 0;
+        // the output still taken (a tone just ending): once more, a little later
+        if (tried >= START_RETRY_MS)
+            return -5;
+        ls.time->sleep_ms(50);
     }
-    // neither started nor refused in time: not left running unknown
-    stopClipLocked();
-    return -6;
 }
 
 // 0 when the file plays, -1 when it cannot
@@ -206,16 +257,43 @@ static int scriptSoundPlaying()
     return __atomic_load_n(&clipPlaying, __ATOMIC_ACQUIRE) ? 1 : 0;
 }
 
+// The volume of the file playing, now (0..100): 0, or -1 when no file plays
+// or the firmware cannot change it while it plays.
+static int scriptSoundVolume(int volume)
+{
+    livescriptStopIfRequested();
+    if (volume < 0)
+        volume = 0;
+    if (volume > 100)
+        volume = 100;
+    if (!HAS(routes, set_volume) || !lockClips())
+        return -1;
+    int result = -1;
+    if (worker != NULL && __atomic_load_n(&clipPlaying, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&clipStarted, __ATOMIC_ACQUIRE) && clipDevice[0] != 0 &&
+        routes->set_volume(clipDevice, (uint8_t)volume) == 0)
+    {
+        volumeChanged = true;
+        result = 0;
+    }
+    unlockClips();
+    return result;
+}
+
 void livescriptClipsBind()
 {
     bindFunction((char *)"int", (char *)"playSound", (char *)"char*,int", (void *)scriptPlaySound);
     bindFunction((char *)"void", (char *)"stopSound", NULL, (void *)scriptStopSound);
     bindFunction((char *)"int", (char *)"soundPlaying", NULL, (void *)scriptSoundPlaying);
+    bindFunction((char *)"int", (char *)"soundVolume", (char *)"int", (void *)scriptSoundVolume);
 }
 
-void livescriptClipsBegin(const void *audioApi)
+void livescriptClipsBegin(const void *audioApi, const void *routesApi)
 {
     audio = (const solar_os_native_audio_api_v1_t *)audioApi;
+    routes = (const solar_os_native_audio_routes_api_v1_t *)routesApi;
+    clipDevice[0] = 0;
+    volumeChanged = false;
     worker = NULL;
     clipPlaying = false;
     clipStarted = false;
@@ -245,5 +323,9 @@ void livescriptClipsEnd()
         (void)ls.thread->mutex_destroy(clipMutex);
         clipMutex = NULL;
     }
+    // the device whose volume soundVolume() changed: back to the board's own
+    if (volumeChanged && HAS(routes, set_volume) && HAS(routes, get_volume) && clipDevice[0] != 0)
+        (void)routes->set_volume(clipDevice, routes->get_volume());
+    volumeChanged = false;
     clipPaused = false;
 }

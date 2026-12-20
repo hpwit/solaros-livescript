@@ -33,6 +33,7 @@ struct LiveScriptHost
     const solar_os_native_wifi_api_v1_t *wifi;          // optional: the board's address (netLocalIP())
     const void *voice;                                  // optional: the synthesizer (audio.voice), sound.cpp
     const void *audio;                                  // optional: sound files (media.audio), clips.cpp
+    const void *routes;                                 // optional: the output's volume (media.audio.routes), clips.cpp
     const solar_os_native_display_lease_api_v1_t *lease; // optional: borrowing the screen
     const solar_os_native_gfx_api_v1_t *gfx;            // optional: drawing on it
     const solar_os_native_input_api_v1_t *input;        // optional: the keyboard
@@ -69,7 +70,7 @@ void livescriptResumeSound();
 // Sound files (clips.cpp): playSound(), one at a time, on a worker; the
 // same begin/end around each run and pause/resume around a foreground switch.
 void livescriptClipsBind();
-void livescriptClipsBegin(const void *audioApi);
+void livescriptClipsBegin(const void *audioApi, const void *routesApi);
 void livescriptClipsEnd();
 void livescriptPauseClips();
 void livescriptResumeClips();

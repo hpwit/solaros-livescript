@@ -1,0 +1,14 @@
+player/: the files of player.sc and player_classic.sc
+
+Music: "4 Chiptunes (Adventure)" by Juhani Junkala (SubspaceAudio),
+released under CC0 1.0 (public domain dedication):
+https://opengameart.org/content/4-chiptunes-adventure
+The four WAV files are short excerpts of its tracks, faded in and out,
+16-bit mono at 11025 Hz to fit a board's /flash:
+  stage1.wav  "Stage 1"
+  stage2.wav  "Stage 2"
+  boss.wav    "Boss Fight"
+  select.wav  "Stage Select"
+
+Covers: stage1.bmp, stage2.bmp, boss.bmp and select.bmp were drawn for
+this example (pixel art, 128 x 128, 8-bit BMP), CC0 as well.
