@@ -15,6 +15,8 @@
 // (never on the shell's own task when there is one: a display shell has 8 KB).
 #include "script_tasks.h"
 #include "script_net.h"
+#include "script_ui.h"
+#include "solar_os_native_audio_abi.h"
 #include "livescript.h"
 #include "font5x7.h"
 
@@ -603,6 +605,23 @@ static bool readContents(const char *path, void *buffer, uint32_t size)
         done += (uint32_t)got;
     }
     return true;
+}
+
+// a file the script names: a bare name next to the script; false when it
+// is not there
+bool livescriptScriptFile(const char *name, char *out, size_t size)
+{
+    if (name == NULL || *name == 0)
+        return false;
+    char joined[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    const char *slash = strrchr(scriptPath, '/');
+    int length = strchr(name, '/') == NULL && slash != NULL
+        ? snprintf(joined, sizeof(joined), "%.*s/%s", (int)(slash - scriptPath), scriptPath, name)
+        : snprintf(joined, sizeof(joined), "%s", name);
+    uint32_t bytes = 0;
+    return length >= 0 && (size_t)length < sizeof(joined) &&
+           ls.storage->resolve_path(ls.storage->context, joined, out, size) == 0 &&
+           ls.storage->file_size(ls.storage->context, out, &bytes) == 0;
 }
 
 static int scriptLoadFile(const char *name, uint8_t *buffer, int max)
@@ -1200,6 +1219,15 @@ bool livescriptPollKeyboard()
 // display session), touched() stays 0.
 
 static int touchDown = 0, touchLastX = 0, touchLastY = 0;
+// A tap can come and go between two looks (a frame drawn in between), and a
+// script may check several controls one after the other (touchIn() for each
+// key of a game pad): a press stays down until it has been reported, and
+// then for TOUCH_HOLD_US more, so that every control checked in that round
+// sees it. Its release applies after that.
+static const int64_t TOUCH_HOLD_US = 120000;
+static int touchUnseen = 0;          // pressed, not yet reported
+static int touchReleasePending = 0;  // released before the hold was over
+static int64_t touchSeenAtUs = 0;    // when the press was first reported
 
 static bool canReadPointer()
 {
@@ -1208,11 +1236,24 @@ static bool canReadPointer()
                                             + sizeof(fg->read_pointer) && fg->read_pointer != NULL;
 }
 
+static bool touchHeld()
+{
+    return touchUnseen || ls.time->now_us() - touchSeenAtUs < TOUCH_HOLD_US;
+}
+
+static void touchLost() { touchDown = touchUnseen = touchReleasePending = 0; }
+
 // Everything the queue holds, then a stop check: each touch function is a
 // place where Ctrl+C ends the script, even in a loop that only reads them.
 static void pollTouch()
 {
     livescriptStopIfRequested();
+    // a release kept until the press had been seen long enough
+    if (touchReleasePending && !touchHeld())
+    {
+        touchReleasePending = 0;
+        touchDown = 0;
+    }
     if (!canReadPointer())
         return;
     for (int i = 0; i < 64; i++)
@@ -1223,7 +1264,7 @@ static void pollTouch()
             break;
         if (pointer.reset)
         {
-            touchDown = 0;
+            touchLost();
             continue;
         }
         if (pointer.mode != SOLAR_OS_NATIVE_POINTER_ABSOLUTE)
@@ -1231,13 +1272,31 @@ static void pollTouch()
         touchLastX = pointer.x;
         touchLastY = pointer.y;
         if (pointer.action == SOLAR_OS_NATIVE_POINTER_PRESS)
-            touchDown = 1;
+        {
+            touchDown = touchUnseen = 1;
+            touchReleasePending = 0;
+        }
         else if (pointer.action == SOLAR_OS_NATIVE_POINTER_RELEASE)
-            touchDown = 0;
+        {
+            if (touchHeld())
+                touchReleasePending = 1;
+            else
+                touchDown = 0;
+        }
     }
 }
 
-static void resetTouch() { touchDown = touchLastX = touchLastY = 0; }
+// touched() or touchIn() reports the press: the hold starts
+static void touchSeen()
+{
+    if (touchUnseen)
+    {
+        touchUnseen = 0;
+        touchSeenAtUs = ls.time->now_us();
+    }
+}
+
+static void resetTouch() { touchDown = touchLastX = touchLastY = touchUnseen = touchReleasePending = 0; }
 
 int livescriptPauseDisplay()
 {
@@ -1281,6 +1340,7 @@ static int scriptTouched()
     if (fromTask("touched"))
         return 0;
     pollTouch();
+    touchSeen();
     return touchDown;
 }
 
@@ -1319,6 +1379,7 @@ static int scriptTouchIn(int x0, int y0, int x1, int y1)
     if (fromTask("touchIn"))
         return 0;
     pollTouch();
+    touchSeen();
     return touchDown && touchLastX >= x0 && touchLastX < x1 && touchLastY >= y0 && touchLastY < y1;
 }
 
@@ -1455,13 +1516,285 @@ static uint32_t scriptRand(uint32_t n)
     return n ? r % n : r;
 }
 
+// ---- applications ----
+//
+// The widgets of the compiler's script_ui.h (uiBegin(), uiButton(),
+// uiOnPress()...) on the script's frame: drawn into `display` as the script's
+// own pixels are, shown by updateDisplay(), pressed by the touch screen and
+// the keys the script would read.
+
+// what was drawn since the last present (x1 < x0: nothing)
+static int uiDirtyX0 = 0, uiDirtyY0 = 0, uiDirtyX1 = -1, uiDirtyY1 = -1;
+// the finger, as the widgets were last told
+static int uiDown = 0, uiX = 0, uiY = 0;
+
+static void uiPortBegin()
+{
+    if (display == NULL)
+        enableGraphics(false);
+    // only what changed is drawn: with two frame buffers, the next frame
+    // starts as a copy of the one shown
+    keepFrame = true;
+    uiDirtyX1 = uiDirtyY1 = -1;
+    uiDown = uiX = uiY = 0;
+}
+
+static void uiPortDirty(int x, int y, int w, int h)
+{
+    if (uiDirtyX1 < uiDirtyX0)
+    {
+        uiDirtyX0 = x;
+        uiDirtyY0 = y;
+        uiDirtyX1 = x + w - 1;
+        uiDirtyY1 = y + h - 1;
+        return;
+    }
+    if (x < uiDirtyX0)
+        uiDirtyX0 = x;
+    if (y < uiDirtyY0)
+        uiDirtyY0 = y;
+    if (x + w - 1 > uiDirtyX1)
+        uiDirtyX1 = x + w - 1;
+    if (y + h - 1 > uiDirtyY1)
+        uiDirtyY1 = y + h - 1;
+}
+
+static int uiPortWidth() { return (int)width; }
+static int uiPortHeight() { return (int)height; }
+
+static void uiPortFill(int x, int y, int w, int h, uint32_t rgb)
+{
+    if (display == NULL)
+        return;
+    if (x < 0)
+    {
+        w += x;
+        x = 0;
+    }
+    if (y < 0)
+    {
+        h += y;
+        y = 0;
+    }
+    if (x + w > (int)width)
+        w = (int)width - x;
+    if (y + h > (int)height)
+        h = (int)height - y;
+    if (w <= 0 || h <= 0)
+        return;
+    const uint16_t c = scriptColor565((int)(rgb >> 16) & 255, (int)(rgb >> 8) & 255, (int)rgb & 255);
+    for (int j = 0; j < h; j++)
+    {
+        uint16_t *row = display + (size_t)(y + j) * stride + x;
+        for (int i = 0; i < w; i++)
+            row[i] = c;
+    }
+    uiPortDirty(x, y, w, h);
+}
+
+// What was drawn, to the screen. With gfx (a frame of the script's own,
+// converted for blit_raster()), only the rectangle that changed is
+// converted and sent: SolarOS sends the display the tiles it covers, not
+// the whole frame, which is what makes a pen follow the finger on an SPI
+// panel. The other paths (the panel's frame buffer, leased frames) present
+// the frame as updateDisplay() does.
+static void uiPortPresent()
+{
+    if (direct || leasedPixels != NULL || surface == NULL || frame == NULL || rgb888 == NULL)
+    {
+        uiDirtyX1 = uiDirtyY1 = -1;
+        scriptUpdateDisplay();
+        return;
+    }
+    livescriptStopIfRequested();
+    if (uiDirtyX1 < uiDirtyX0 || uiDirtyY1 < uiDirtyY0)
+        return;
+    const int x0 = uiDirtyX0, y0 = uiDirtyY0, w = uiDirtyX1 - uiDirtyX0 + 1, h = uiDirtyY1 - uiDirtyY0 + 1;
+    uiDirtyX1 = uiDirtyY1 = -1;
+    const bool swap = wireOrder || swappedColors;
+    for (int j = 0; j < h; j++)
+    {
+        const uint16_t *in = frame + (size_t)(y0 + j) * width + x0;
+        uint8_t *out = rgb888 + ((size_t)(y0 + j) * width + x0) * 3;
+        for (int i = 0; i < w; i++)
+        {
+            const uint16_t c = swap ? __builtin_bswap16(in[i]) : in[i];
+            const uint8_t r = (uint8_t)((c >> 11) & 31), g = (uint8_t)((c >> 5) & 63), b = (uint8_t)(c & 31);
+            *out++ = (uint8_t)((r << 3) | (r >> 2));
+            *out++ = (uint8_t)((g << 2) | (g >> 4));
+            *out++ = (uint8_t)((b << 3) | (b >> 2));
+        }
+    }
+    // the whole frame is in rgb888 for a redraw (presentSoftwareFrame()),
+    // without the texts of a drawText() before the application began
+    textCount = 0;
+    lastSoftwareTextCount = 0;
+    softwareFrameReady = true;
+    solar_os_gfx_raster_t raster = {};
+    raster.pixels = rgb888 + ((size_t)y0 * width + x0) * 3;
+    raster.pixels_size = ((size_t)(h - 1) * width + w) * 3;
+    raster.width = (uint16_t)w;
+    raster.height = (uint16_t)h;
+    raster.stride = (size_t)width * 3;
+    raster.format = SOLAR_OS_GFX_RASTER_RGB888;
+    (void)ls.gfx->blit_raster(surface, &raster, x0, y0, w, h, NULL);
+    ls.gfx->present(surface);
+}
+
+// The finger for the widgets: the session's pointer events one press or
+// release at a time (the moves between two of them together). The widgets
+// act on a press followed by a release: read all at once, as touched()
+// does, two quick taps made while a frame was drawn were one press.
+static int uiPortPointer(int *x, int *y)
+{
+    livescriptStopIfRequested();
+    for (int i = 0; i < 64 && canReadPointer(); i++)
+    {
+        solar_os_native_foreground_pointer_v1_t pointer = {};
+        bool available = false;
+        if (ls.foreground->read_pointer(&pointer, &available) != 0 || !available)
+            break;
+        if (pointer.reset)
+        {
+            uiDown = 0;
+            *x = uiX;
+            *y = uiY;
+            return SCRIPT_UI_POINTER_CANCELLED;
+        }
+        if (pointer.mode != SOLAR_OS_NATIVE_POINTER_ABSOLUTE)
+            continue;
+        uiX = pointer.x;
+        uiY = pointer.y;
+        if (pointer.action == SOLAR_OS_NATIVE_POINTER_PRESS)
+        {
+            // reported before anything that follows it
+            uiDown = 1;
+            break;
+        }
+        if (pointer.action == SOLAR_OS_NATIVE_POINTER_RELEASE)
+        {
+            uiDown = 0;
+            break;
+        }
+    }
+    *x = uiX;
+    *y = uiY;
+    return uiDown;
+}
+
+static int uiPortKey() { return scriptReadKey(); }
+static void uiPortWait(int ms) { scriptDelay(ms > 0 ? (uint32_t)ms : 0); }
+
+// a canvas's picture (RGB565) into the frame
+static void uiPortBlit(int x, int y, int w, int h, const uint16_t *pixels, int pixelStride)
+{
+    if (display == NULL)
+        return;
+    for (int j = 0; j < h; j++)
+    {
+        if (y + j < 0 || y + j >= (int)height)
+            continue;
+        int from = 0, count = w;
+        if (x < 0)
+        {
+            from = -x;
+            count += x;
+        }
+        if (x + w > (int)width)
+            count -= x + w - (int)width;
+        if (count <= 0)
+            continue;
+        const uint16_t *in = pixels + (size_t)j * pixelStride + from;
+        uint16_t *out = display + (size_t)(y + j) * stride + x + from;
+        if (!swappedColors)
+            memcpy(out, in, (size_t)count * sizeof(uint16_t));
+        else
+            for (int i = 0; i < count; i++)
+                out[i] = __builtin_bswap16(in[i]);
+        uiPortDirty(x + from, y + j, count, 1);
+    }
+}
+
+// a file next to the script (a bare name), as loadFile() finds them
+static bool uiPortPath(const char *name, char *path, size_t size)
+{
+    char joined[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    const char *slash = strrchr(scriptPath, '/');
+    const int length = strchr(name, '/') == NULL && slash != NULL
+        ? snprintf(joined, sizeof(joined), "%.*s/%s", (int)(slash - scriptPath), scriptPath, name)
+        : snprintf(joined, sizeof(joined), "%s", name);
+    return length >= 0 && (size_t)length < sizeof(joined) &&
+           ls.storage->resolve_path(ls.storage->context, joined, path, size) == 0;
+}
+
+static int uiPortSave(const char *name, const void *data, int size)
+{
+    char path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    if (size < 0 || !uiPortPath(name, path, sizeof(path)) || ls.storage->replace_file == NULL)
+        return -1;
+    return ls.storage->replace_file(ls.storage->context, path, data, (size_t)size) == 0 ? 0 : -1;
+}
+
+static int uiPortLoad(const char *name, void *data, int max)
+{
+    char path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    uint32_t size = 0;
+    if (max <= 0 || !uiPortPath(name, path, sizeof(path)) ||
+        ls.storage->file_size(ls.storage->context, path, &size) != 0 || size > (uint32_t)max)
+        return -1;
+    return readContents(path, data, size) ? (int)size : -1;
+}
+
+// A widget was pressed: a short chirp of two rising notes, as a console's
+// keys make, through SolarOS's tone queue. It does not wait, and it is
+// dropped while the audio output is busy (the music, a sound file).
+// uiChime(): -1, the default, chirps in the console look only; 0 never;
+// 1 in both looks. In the console look, the frame's top left block is its
+// switch (SOUND ON / SOUND OFF): the compiler's scriptUiSound().
+static int uiChime = -1;
+
+static void uiPortFeedback(int theme)
+{
+    // (off: the compiler does not call this)
+    if (uiChime < 0 && theme != SCRIPT_UI_THEME_CONSOLE)
+        return;
+    const auto *audio = (const solar_os_native_audio_api_v1_t *)ls.audio;
+    if (audio == NULL || audio->struct_size < offsetof(solar_os_native_audio_api_v1_t, enqueue_tone)
+                                              + sizeof(audio->enqueue_tone) || audio->enqueue_tone == NULL)
+        return;
+    static const solar_os_audio_tone_step_t steps[2] = {{1568U, 28U, 6U}, {2349U, 46U, 0U}};
+    solar_os_audio_tone_request_t request = {};
+    request.steps = steps;
+    request.step_count = 2;
+    request.volume = 30;
+    request.drop_if_busy = true;
+    (void)audio->enqueue_tone(&request, NULL);
+}
+
+static void scriptUiChime(int on)
+{
+    uiChime = on < 0 ? -1 : on != 0 ? 1 : 0;
+    scriptUiSound(on != 0); // the frame's switch says the same
+}
+
+static const ScriptUiPort uiPort = {
+    uiPortWidth, uiPortHeight, uiPortFill, NULL, NULL, NULL, uiPortPresent,
+    uiPortPointer, uiPortKey, uiPortWait, uiPortBegin, uiPortBlit, uiPortSave, uiPortLoad,
+    uiPortFeedback,
+};
+
 static void bindAll()
 {
+    // applications (the compiler's script_ui.h) on the script's frame
+    scriptSetUiPort(&uiPort);
+    registerUiBuiltins();
+    bindFunction((char *)"void", (char *)"uiChime", (char *)"int", (void *)scriptUiChime);
     // the script's tasks and network on SolarOS's services (ports.cpp), and
     // the net... functions (the compiler's script_net.h)
     livescriptPortsInstall();
     registerNetworkBuiltins();
     livescriptSoundBind();
+    livescriptClipsBind();
     bindFunction((char *)"uint32_t", (char *)"millis", NULL, (void *)scriptMillis);
     bindFunction((char *)"uint32_t", (char *)"micros", NULL, (void *)scriptMicros);
     bindFunction((char *)"void", (char *)"delay", (char *)"uint32_t", (void *)scriptDelay);
@@ -1717,12 +2050,14 @@ static int run(const char *name)
     }
     livescriptPortsBegin();
     livescriptSoundBegin(ls.voice);
+    livescriptClipsBegin(ls.audio);
     livescriptSetRunning(&exec.exe);
     livescriptEnableSuspend();
     // main() returning (or stopped) stops its tasks and closes its sockets
     // first (the compiler's enterScript())
     bool completed = exec.execute("main");
     livescriptSetRunning(NULL);
+    livescriptClipsEnd();
     livescriptSoundEnd();
     livescriptPortsEnd();
     closeKeyboard();

@@ -99,7 +99,7 @@ background.
 | `int keyHeld(int c)` | 1 while a key that produced `c` is held |
 | `void usePhysicalKeys()` | since 0.8.2, call before reading input to use unshifted US QWERTY key positions for printable game controls. Sources without a keyboard usage code fall back to their usual key code, with ASCII letters folded to lowercase |
 | `int pause()` | discard queued keys and wait for an ASCII key. Returns 0 if keyboard capture is unavailable |
-| `int touched()`, `int touchX()`, `int touchY()` | the touch screen: 1 while a finger is on it, and where it is (or was last), in the pixels of the script's display, rotated with it. They read the foreground session's pointer queue, routed to the script's display and rotated with it: SolarOS whose LiveScript launcher has pointer events (`SOLAR_OS_NATIVE_APP_POINTER_EVENTS`); before, `touched()` stays 0. SolarOS reports one finger |
+| `int touched()`, `int touchX()`, `int touchY()` | the touch screen: 1 while a finger is on it, and where it is (or was last), in the pixels of the script's display, rotated with it. They read the foreground session's pointer queue, routed to the script's display and rotated with it: SolarOS whose LiveScript launcher has pointer events (`SOLAR_OS_NATIVE_APP_POINTER_EVENTS`, from 4.19.8); before, `touched()` stays 0. A press stays down until `touched()` or `touchIn()` has reported it and for 120 ms more, so that a quick tap is not lost between two frames, nor by a script that checks several controls one after the other. SolarOS reports one finger |
 | `int touchIn(int x0, int y0, int x1, int y1)` | 1 while the finger is in that rectangle (x0 <= x < x1, y0 <= y < y1): a key of a game pad drawn on the screen |
 | `int touchWidth()`, `int touchHeight()` | the size of the touch coordinates (the screen's, once `enableGraphicMode()` has run; 800 x 480 before), to place zones whatever the display |
 | `void swapColorBytes(int on)` | 1 makes `color565()` and `hsv2()` return high-byte-first pixels. It also selects high-byte-first pixels for `enableGraphicMode()`. Set 0 to restore the defaults |
@@ -211,6 +211,7 @@ Wi-Fi on first (`wifi on`). TCP, TLS and UDP require the firmware's
 - 8 sockets per script, closed when `main()` ends. The calls work from tasks too; a `netRecv()` that waits does so in slices of 20 ms, so that Ctrl+C stops it and the other tasks' calls go through.
 
 [net.sc](examples/net.sc) prints the board's address, a ping, and a page over HTTP and HTTPS.
+[ntpclock.sc](examples/ntpclock.sc) sets a clock from `pool.ntp.org` over UDP and keeps it with `millis()`, asking again every 15 minutes: a dial, the time and the date, sized to the screen. Its argument is the time zone in hours (`livescript run ntpclock.sc 1`, `5.5`).
 
 ### Sound
 
@@ -232,6 +233,69 @@ sound, on the board's default audio output.
 - The language does not join string literals: a tune is one literal (or a `char *` global).
 
 [music3d.sc](examples/music3d.sc) turns a shaded torus over a starfield while three parts (melody, bass, arpeggio) play in the background. The demo draws into one half-resolution buffer and enlarges each frame with `presentCanvas()`.
+
+### Applications
+
+Buttons, labels, text boxes, checkboxes, sliders, dropdown lists, menus, message boxes and pictures to draw in, drawn and run by the runtime (the compiler's `script_ui.h`) with the look of a classic Windows application or, with `uiTheme(1)`, a console look in the style of LCARS, their actions functions of the script. **[The tutorial](docs/ui_tutorial.md)** builds the applications step by step, from one button to a calculator, a paint application and the console look; its scripts are in [examples/ui](examples/ui).
+
+The tutorial's applications on a 480 x 320 screen (pictures drawn by the library itself, on a computer):
+
+| | |
+|---|---|
+| ![1. A button and a message](docs/ui/1_hello_message.png)<br>**1. A button and a message** · [1_hello.sc](examples/ui/1_hello.sc) | ![2. A question, and a key](docs/ui/2_quit_question.png)<br>**2. A question, and a key** · [2_quit.sc](examples/ui/2_quit.sc) |
+| ![3. A text box](docs/ui/3_textbox.png)<br>**3. A text box** · [3_textbox.sc](examples/ui/3_textbox.sc) | ![4. A counter](docs/ui/4_counter.png)<br>**4. A counter** · [4_counter.sc](examples/ui/4_counter.sc) |
+| ![5. A checkbox and a slider](docs/ui/5_options.png)<br>**5. A checkbox and a slider** · [5_options.sc](examples/ui/5_options.sc) | ![6. Colours and other properties](docs/ui/6_colors.png)<br>**6. Colours and other properties** · [6_colors.sc](examples/ui/6_colors.sc) |
+| ![7. A calculator](docs/ui/7_calculator.png)<br>**7. A calculator** · [calculator.sc](examples/calculator.sc) | ![8. A paint application](docs/ui/8_paint_drawing.png)<br>**8. A paint application** · [paint.sc](examples/paint.sc) |
+| ![Its File menu](docs/ui/8_paint_menu.png)<br>**Its File menu** | ![Its list of shapes](docs/ui/8_paint_list.png)<br>**Its list of shapes** |
+| ![9. The console look](docs/ui/c800_7_calculator.png)<br>**9. The console look** · every example again in [examples/ui/console](examples/ui/console) | ![A panel in the console look](docs/ui/c800_9_panel.png)<br>**A panel in it** · [9_panel.sc](examples/ui/console/9_panel.sc) |
+| ![A question in the console look](docs/ui/c800_2_quit_question.png)<br>**Step 2 in the console look** · [2_quit.sc](examples/ui/console/2_quit.sc) | ![The paint application in the console look](docs/ui/c800_8_paint_menu.png)<br>**Step 8 in the console look** · [8_paint.sc](examples/ui/console/8_paint.sc) |
+
+| | |
+|---|---|
+| `uiTheme(int theme)` | the look of the next `uiBegin()`: 0 classic, 1 console (a black panel in a frame of flat coloured bars joined by rounded elbows, pill buttons, tall capitals), with its colour scheme's defaults |
+| `uiBegin(char *title)` | starts an application: graphic mode, the screen cleared, a title bar (none for `""`) |
+| `int uiButton(x, y, w, h, char *text)`, `uiLabel(...)`, `uiCheckbox(...)` | a widget; its number |
+| `int uiSlider(x, y, w, h, int min, int max)` | a slider |
+| `int uiTextBox(x, y, w, h, char *text)` | a line to type in (63 characters); `uiText(widget)` or `widget.text` is what was typed |
+| `int uiDropdown(x, y, w, h, char *options)` | a list of options (`"Pen\|Line\|Box"`) to choose one from; its value is the number of the one chosen |
+| `int uiMenu(char *title)`, `int uiMenuItem(int menu, char *text)` | a menu in the bar under the title, and a line of it (a widget: `uiOnPress()`, `uiKey()`, properties) |
+| `int uiCanvas(x, y, w, h)` | a picture to draw in: `uiPen(colour, size)`, `uiDraw(canvas, shape, x0, y0, x1, y1)` (1 line, 2 rectangle, 3 ellipse, 4 and 5 filled), `uiPreview(...)`, `uiCanvasClear(canvas, colour)`; in its function `uiPointerX()`, `uiPointerY()`, `uiPointerDown()` |
+| `int uiCanvasSave(int canvas, char *name)`, `int uiCanvasLoad(...)` | the picture in a file next to the script (`name.lsp`) and back; 0, or -1 |
+| `char *uiInput(char *title, char *label, char *initial)` | a window with a line to type in, OK and Cancel |
+| `int uiMessage(char *title, char *text, char *buttons)` | a window over the application with up to three buttons (`"Yes\|No"`); waits and returns the one pressed, from 0 |
+| `uiOnPress(int widget, f)` | `f`, a function of the script, `void f(int widget)`, by name: called when the button is pressed, the checkbox toggled, the slider moved |
+| `uiKey(int widget, int key)` | a key that presses it |
+| `uiSetText(int widget, char *text)`, `uiSetNumber(int widget, int n)` | its text |
+| `uiSetFloat(int widget, float value, int decimals)` | a number with decimals as its text (`decimals` < 0: at most that many, end zeros dropped) |
+| `int uiValue(int widget)`, `uiSetValue(int widget, int value)` | a checkbox's (0 or 1) or a slider's value |
+| `uiRun()`, `uiQuit()` | draws, waits and calls the functions until `uiQuit()` |
+| `int uiUpdate()` | one round, for a script with a loop of its own: the widget pressed, or -1 |
+| `int uiTop()`, `int uiWidth()`, `int uiHeight()` | the room for the widgets: its first row (under the title bar, or the console's top bar), how far it goes right and down. A widget's `x` counts from its left |
+| `int uiSideButton(char *text)` | a button in the console's side bar (up to 4; a row at the bottom in the classic look); create them first |
+| `int uiColor(int role)`, `uiSetColor(int role, int colour)` | a colour of the look's scheme (0 background, 1 text, 2 button, 3 accent, 4 second, 5 third, 6 alert, 7 quiet, 8 highlight); `uiSetColor()` changes one for the whole application |
+
+- A button is pressed by a touch released on it, by its key, or from the keyboard: the arrows or Tab move a dotted frame from widget to widget, Enter or the space bar presses the one it is on; left and right move a slider. A text box takes what is typed once it is touched or the frame is on it; Enter calls its function.
+- Only what changed is redrawn. At most 48 widgets. Ctrl+C stops `uiRun()`.
+- **A chirp when a widget is pressed**, in the console look: two short rising notes through SolarOS's tone queue (dropped while the music or a sound file has the audio output). The frame's top left block is its switch: it says SOUND ON or SOUND OFF, and a touch on it turns the chirp off and on. From a script, `uiChime(0)` turns it off, `uiChime(1)` gives it to the classic look too, `uiChime(-1)` is the default.
+- **Properties**, as in Visual Basic, on the `int` that holds a widget: `plus.text = "Add";`, `plus.textColor = 0xFFFFFF;`, `plus.backColor = 0x2E7D32;`, `plus.borderColor`, `quit.enabled = 0;` (greyed), `hint.visible = 0;`, `box.value`, and `x`, `y`, `width`, `height`, and `align` (where its text sits: 1 left, 2 centre, 3 right; a console button's label at its bottom right). Colours are 0xRRGGBB. On an array element too: `keys[i].backColor = c;`.
+
+The console look's texts are in Antonio (SIL Open Font License; its licence is in the compiler's `src/script_ui_font_console.h`).
+
+[examples/ui/console](examples/ui/console): every example below in the console look, and `9_panel.sc`, a home-control panel whose night mode changes the scheme's accent. [examples/ui](examples/ui): `1_hello.sc` (a button and a message), `2_quit.sc` (a question, a key), `3_textbox.sc`, `4_counter.sc`, `5_options.sc` (a checkbox and a slider), `6_colors.sc` (the properties). [paint.sc](examples/paint.sc): a paint application with File and Help menus, dropdown lists for the shape, the brush's size and the colour, and drawings saved and opened. [calculator.sc](examples/calculator.sc): a calculator of 22 buttons placed from the screen's size, with decimals, the square root, %, sine and cosine, one function for its keys, coloured through their properties.
+
+### Sound files
+
+On SolarOS's audio file player (the `media.audio` service).
+
+| | |
+|---|---|
+| `int playSound(char *file, int volume)` | starts a WAV or MP3 file (MP3 when the firmware has the codecs) in the background. A bare name is next to the script, as with `loadFile()`. Volume 0 to 100, or -1 for the board's own volume. Returns 0 on start, -1 if the file is missing or unplayable or the output is busy |
+| `stopSound()`, `int soundPlaying()` | stops it; 1 while it plays |
+
+- One file at a time: `playSound()` stops the one playing. It plays on a worker of the thread service, pinned to core 0, pauses while another app is in front, and stops when the script ends. `playSound()` waits up to 2 s for the first successful write to the audio output. `playSound()` and `stopSound()` can be called from the script's tasks: they are serialized.
+- The board has one audio output: while the synthesizer plays (`playMusic()`, a held `noteOn()`), a file cannot, and `playSound()` returns -1. Stop the music first.
+
+[sounds.sc](examples/sounds.sc) plays [chime.wav](examples/chime.wav) at a tap or `s` while a ball bounces; `m` starts and stops the music.
 
 See the [language reference](https://github.com/hpwit/new-parser#readme) and
 [shader guide](https://github.com/hpwit/new-parser/blob/main/docs/shaders.md)
