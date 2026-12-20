@@ -74,7 +74,8 @@ the board for the same machine code, takes C escapes in strings, and stops
 with an error where it used to give wrong code. LiveScript 0.10.0 adds the
 touch screen, the script's own tasks and the network (below). LiveScript
 0.11.0 adds sound on SolarOS's synthesizer, with music played in the
-background.
+background. LiveScript 0.12.0 adds UI widgets and background playback of WAV
+and MP3 files on firmware with the corresponding codecs.
 
 | | |
 |---|---|
