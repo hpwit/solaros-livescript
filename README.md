@@ -360,7 +360,7 @@ for ESPLiveScript 2 syntax and shader intrinsics.
 | | |
 |---|---|
 | `compiler/` | the compiler, a pinned git submodule of [hpwit/new-parser](https://github.com/hpwit/new-parser) |
-| `patches/compiler/` | SolarOS changes applied to a staged copy of the compiler source during the build |
+| `patches/compiler/` | SolarOS changes applied to a staged copy of the compiler source during the build (none at the moment: the compiler has them) |
 | `adapter/` | the SolarOS side: `main.cpp` (the command), `platform.cpp` (heap, stdio, C++ lifetimes on the services), `images.cpp` (pictures on the `image` service), `settings.cpp` (the board's settings), `sound.cpp`, `clips.cpp`, `ports.cpp`, `sscanf.cpp`, `idf/` (the ESP-IDF names the compiler uses) |
 | `tools/check.sh`, `tools/hostcheck/` | every example compiled on this computer with the names the adapter gives the scripts, as `livescript check` does on the board |
 | `module.toml` | the package manifest |
