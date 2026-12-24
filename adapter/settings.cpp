@@ -589,8 +589,10 @@ static char *scriptTimeNow()
     return text;
 }
 
-// timeZone(): its name as SolarOS keeps it ("Europe/Paris", "UTC+1", or a
-// POSIX rule); setTimeZone() takes the same: 0, -1 a zone SolarOS does not know
+// timeZone(): its name as SolarOS keeps it ("UTC", "UTC+1", "Europe/Berlin",
+// or a POSIX rule such as "GMT0BST,M3.5.0/1,M10.5.0"); setTimeZone() takes
+// the same: 0, or -1 for what SolarOS does not know (of the cities' names,
+// 4.19.8 has only Europe/Berlin)
 static char *scriptTimeZone()
 {
     const auto *api = clockService();

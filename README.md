@@ -287,6 +287,10 @@ The console look's texts are in Antonio (SIL Open Font License; its licence is i
 
 **Pictures.** `uiImage()` shows a BMP file by itself, and any other picture (a JPEG, a PNG, a GIF, a WebP) through SolarOS's `image` service, brought down to the widget's size. [photos.sc](examples/ui/photos.sc) shows four photographs of real places (in the public domain: [CREDITS.txt](examples/ui/CREDITS.txt)) chosen from a list, at a size chosen in a dropdown list; [console/photos.sc](examples/ui/console/photos.sc) is the same in the console look, with the files of the folder above (`"../fuji.jpg"`); [picture.sc](examples/ui/picture.sc) shows one picture at three sizes.
 
+![Three photographs in uiImage() widgets, on SolarOS 4.19.8](docs/ui/solaros_pictures.png)
+
+(SolarOS 4.19.8 on a MaTouch 5": three `uiImage()` widgets of 400 x 266, 240 x 160 and 120 x 180.)
+
 **The settings.** [settings.sc](examples/ui/settings.sc) is SolarOS's settings as an application, in the console look: the screen (brightness, the keyboard's light, the terminal's colours, the sleep, the power profile), sound and the clock (volume, mute, the output, the time zone, the clock set from the network), Wi-Fi (on or off, now and at the start, the networks around in a window, Connect, Disconnect, Forget) and the Bluetooth keyboard (at the start, its layout, key repeat, pairing). Every control is one of SolarOS's own services: see [The board's settings](#the-boards-settings). Its layout comes from the screen's size.
 
 | | |
@@ -294,7 +298,7 @@ The console look's texts are in Antonio (SIL Open Font License; its licence is i
 | ![The settings: the screen](docs/ui/c800_settings_screen.png) | ![The settings: the networks found](docs/ui/c800_settings_networks.png) |
 | ![The settings: sound and the clock](docs/ui/c800_settings_sound.png) | ![The settings: the keyboard](docs/ui/c800_settings_keyboard.png) |
 
-(These four pictures show the application's pages with sample values, drawn by the same toolkit on an 800 x 480 screen; they are not readings of a board.)
+(These four pictures show the application's pages with sample values, drawn by the same toolkit on an 800 x 480 screen; they are not readings of a board. On a board without a speaker or a keyboard light, those controls are greyed.)
 
 [examples/ui/console](examples/ui/console): every example below in the console look, and `9_panel.sc`, a home-control panel whose night mode changes the scheme's accent. [examples/ui](examples/ui): `1_hello.sc` (a button and a message), `2_quit.sc` (a question, a key), `3_textbox.sc`, `4_counter.sc`, `5_options.sc` (a checkbox and a slider), `6_colors.sc` (the properties). [paint.sc](examples/paint.sc): a paint application with File and Help menus, dropdown lists for the shape, the brush's size and the colour, and drawings saved and opened. [calculator.sc](examples/calculator.sc): a calculator of 22 buttons placed from the screen's size, with decimals, the square root, %, sine and cosine, one function for its keys, coloured through their properties.
 
@@ -337,7 +341,7 @@ What a settings application shows and changes, on SolarOS's own services (`param
 | `int wifiState()`, `char *wifiName()`, `int wifiSignal()`, `char *wifiAddress()` | 2 connected (it has an address), 1 joining, 0 no network; the network's name, its signal in dBm, the board's address |
 | `int wifiScan()`, `char *wifiFound(int i)`, `int wifiFoundSignal(int i)`, `int wifiFoundLocked(int i)`, `int wifiFoundSaved(int i)` | the networks around, the strongest first, a name once (a few seconds; at most 24): how many, then each one's name, signal, whether it asks for a password, and whether it is the one SolarOS joins by itself |
 | `int wifiConnect(char *name, char *password)`, `wifiDisconnect()`, `wifiForget()` | joins and waits up to 15 s for an address: 0 connected, -1 not (SolarOS goes on trying). SolarOS keeps the network and its password. With `""` as the password: an open network, or the one SolarOS joins by itself, with the password it has (another network SolarOS knows is refused rather than have its password replaced by none). `wifiForget()` forgets the network kept |
-| `char *timeNow()`, `char *timeZone()`, `int setTimeZone(char *zone)`, `int setTimeServer(char *server)` | the local time (`2026-12-24 18:05:09`); the zone as SolarOS keeps it (`Europe/Paris`, `UTC+1`, a POSIX rule), -1 for one it does not know; `setTimeServer()` sets the clock from that server now (up to 10 s), `""`: SolarOS's own |
+| `char *timeNow()`, `char *timeZone()`, `int setTimeZone(char *zone)`, `int setTimeServer(char *server)` | the local time (`2026-12-24 18:05:09`); the zone as SolarOS keeps it: `UTC`, `UTC+1`, `Europe/Berlin` (the only city SolarOS 4.19.8 knows by name) or a POSIX rule such as `GMT0BST,M3.5.0/1,M10.5.0`; `setTimeZone()` gives -1 for anything else; `setTimeServer()` sets the clock from that server now (up to 10 s), `""`: SolarOS's own |
 | `int bleState()`, `char *bleKeyboard()` | the Bluetooth keyboard: 0 off since the start, 1 on, 2 pairing, 3 connected; and SolarOS's own words for it |
 | `int bleAtStart()`, `setBleAtStart(int n)`, `blePair()`, `bleForget()` | at the board's start: 0 as the board is made, 1 on, 2 off (it applies at the next start); pairing; the keyboard paired forgotten |
 | `int keyboardLayout()`, `setKeyboardLayout(int n)`, `char *keyboardLayoutName(int n)` | the layout's number; its name (`us`, `de`, `fr`...), `""` after the last one: the list is SolarOS's |

@@ -207,12 +207,13 @@ uint16_t *livescriptLoadPicture(const char *name, int fitW, int fitH, bool swapp
     {
         if (image != NULL)
             api->release(image);
+        // (SolarOS gives the same error for a file that is no picture and
+        // for one that is too large)
         livescriptPrint("livescript: %s: %s\n", name,
                         opened == SOLAR_OS_NATIVE_ERROR_NO_MEMORY
                             ? "not enough memory to read it"
-                            : opened == SOLAR_OS_NATIVE_ERROR_INVALID_SIZE
-                                  ? "too large (4 MB and 2 million pixels at most)"
-                                  : "not a picture SolarOS reads (JPEG, PNG, GIF, WebP; 2 million pixels at most)");
+                            : "not a picture SolarOS reads (JPEG, PNG, GIF, WebP), or too large "
+                              "(2 million pixels and 4 MB at most)");
         return NULL;
     }
     const int orientation = jpegOrientation(path);

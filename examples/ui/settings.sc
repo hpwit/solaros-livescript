@@ -53,14 +53,19 @@ int sleepSeconds[5];
 
 // page 1: sound and the clock
 int volumeBar;
+int muteButton;
+int testButton;
 int outputList;
 char outputs[96];
 int clockShown;
 int zoneList;
 char zones[96];
 int zoneFirst = 0;
-char *zoneNames = "UTC|Europe/Paris|Europe/London|Europe/Berlin|America/New_York|Asia/Tokyo|Other...";
-#define ZONES 6          // (the one after them: Other...)
+// SolarOS takes UTC, UTC+2, Europe/Berlin or a POSIX rule: each name here
+// with what is given to it
+char *zoneNames = "UTC|Paris, Berlin|London|New York|Tokyo|Other...";
+char *zoneRules = "UTC|Europe/Berlin|GMT0BST,M3.5.0/1,M10.5.0|EST5EDT,M3.2.0,M11.1.0|JST-9";
+#define ZONES 5          // (the one after them: Other...)
 
 // page 2: Wi-Fi
 int netShown;
@@ -322,7 +327,7 @@ void refresh()
       if (state < 0)
          at = put(0, "No Bluetooth keyboard on this board");
       else if (state == 0)
-         at = put(0, "Bluetooth is off (on at the next start)");
+         at = put(0, wide("Bluetooth is off: On at the start, then restart", "Bluetooth is off"));
       else if (state == 2)
          at = put(0, "Pairing: put the keyboard in its pairing mode");
       else
@@ -440,7 +445,7 @@ void listZones()
    int known = -1;
    for (int k = 0; k < ZONES; k++)
    {
-      pick(zoneNames, k);
+      pick(zoneRules, k);
       if (same(part, now) == 1)
          known = k;
    }
@@ -470,12 +475,12 @@ void onZone(int id)
       return;
    if (k < ZONES)
    {
-      pick(zoneNames, k);
+      pick(zoneRules, k);
       done(setTimeZone(part), "TIME ZONE CHANGED");
    }
    else
    {
-      char *typed = uiInput("Time zone", "Europe/Rome, UTC+2, or a POSIX rule:", "");
+      char *typed = uiInput("Time zone", "UTC+2, or a POSIX rule (CET-1CEST,M3.5.0,M10.5.0/3):", "");
       if (typed[0] != 0)
       {
          if (setTimeZone(typed) == 0)
@@ -768,10 +773,10 @@ int main()
    volumeBar = on(1, uiSlider(cx, y, cw, r, 0, 100));
    uiOnPress(volumeBar, onVolume);
    y = y + r + m;
-   b = on(1, uiButton(0, y, half, r, "Mute"));
-   uiOnPress(b, onMute);
-   b = on(1, uiButton(half + m, y, half, r, wide("Test sound", "Test")));
-   uiOnPress(b, onTest);
+   muteButton = on(1, uiButton(0, y, half, r, "Mute"));
+   uiOnPress(muteButton, onMute);
+   testButton = on(1, uiButton(half + m, y, half, r, wide("Test sound", "Test")));
+   uiOnPress(testButton, onTest);
    y = y + r + m;
    caption(1, y, lw, r, "Output");
    outputList = on(1, uiDropdown(cx, y, cw, r, "Automatic"));
@@ -918,8 +923,12 @@ int main()
    v = volume();
    if (v < 0)
    {
+      // (a board without a speaker)
       v = 0;
       volumeBar.enabled = 0;
+      muteButton.enabled = 0;
+      testButton.enabled = 0;
+      outputList.enabled = 0;
    }
    volumeBar.value = v;
    // the outputs: SolarOS's choice first, then each by its name (as many as
