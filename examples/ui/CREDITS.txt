@@ -1,0 +1,24 @@
+The photographs of these examples
+
+All four are real places, from Wikimedia Commons, and were put in the public
+domain by their authors (Creative Commons CC0 1.0, a public domain dedication:
+https://creativecommons.org/publicdomain/zero/1.0/). They were made smaller
+here (800 pixels wide) and saved as baseline JPEG files; nothing else was
+changed. Thanks to their authors.
+
+fuji.jpg             Mount Fuji at sunset, Japan (March 2025)
+                     by Romain Guy
+                     https://commons.wikimedia.org/wiki/File:Mount_Fuji_at_sunset,_March_2025.jpg
+
+venice.jpg           The Grand Canal, Venice, Italy (July 2016)
+                     by Mustang Joe
+                     https://commons.wikimedia.org/wiki/File:The_Grand_Canal,_Venice_2016.jpg
+
+montsaintmichel.jpg  Mont Saint-Michel, France (July 2010)
+                     by 4everyoung2
+                     https://commons.wikimedia.org/wiki/File:Mont_St_Michel_view.jpg
+
+eiffel.jpg           The Eiffel Tower's first floor seen from the Champ de Mars,
+                     Paris, France (October 2011)
+                     by Jebulon
+                     https://commons.wikimedia.org/wiki/File:Tour_Eiffel_1er_%C3%A9tage_vu_du_Champ_de_Mars.jpg

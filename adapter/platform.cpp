@@ -52,6 +52,13 @@ static const T *service(const char *name, uint32_t abi, size_t through)
 
 #define THROUGH(type, field) (offsetof(type, field) + sizeof(((type *)0)->field))
 
+// a service this file does not keep (images.cpp, settings.cpp): NULL when
+// the firmware has none, or an older one that ends before `through` bytes
+const void *livescriptService(const char *name, uint32_t abi, size_t through)
+{
+    return ls.host != NULL ? service<void>(name, abi, through) : NULL;
+}
+
 bool livescriptConnect()
 {
     ls.host = solar_os_native_host_v1();

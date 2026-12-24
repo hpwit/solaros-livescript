@@ -696,6 +696,14 @@ picture = uiImage(lw + m, top, w - lw - m, h - top - bh - m, "stage1.bmp");
 
 The file is a BMP, read with the port's `loadFile()`: next to the script for LiveScript. Uncompressed BMPs of 1, 4 or 8 bits with a palette, or 16, 24 or 32 bits, all work. The picture is scaled to fit the image whole, keeping its proportions, and centred on the image's `backColor`. An 8-bit BMP keeps the file small: a 128 x 128 picture takes 17 KB.
 
+A file that is not a `.bmp` is read by SolarOS's `image` service: a JPEG (baseline or progressive), a PNG, a GIF or a WebP picture of up to 2 million pixels and 4 MB, brought down to the image's size, each pixel the average of those it covers; a photograph's orientation is followed.
+
+```c
+photo = uiImage(10, top, 320, 240, "fuji.jpg");
+```
+
+A file's name is from the script's folder (`"fuji.jpg"`, `"pictures/a.jpg"`, `"../fuji.jpg"`), unless it starts with `/` (`"/sd/photos/a.jpg"`). [photos.sc](../examples/ui/photos.sc) shows four photographs chosen from a list, at a size chosen in a dropdown list (one image for each size, only one of them visible); [picture.sc](../examples/ui/picture.sc) one picture at three sizes.
+
 The image's `text` is its file. Writing it shows another picture:
 
 ```c
@@ -761,7 +769,7 @@ The pictures are BMP files next to the scripts, in [examples/ui](../examples/ui)
 | `uiMenu(char *title)` | a menu in the bar under the title |
 | `uiMenuItem(menu, char *text)` | a line of a menu |
 | `uiCanvas(x, y, w, h)` | a picture to draw in |
-| `uiImage(x, y, w, h, char *file)` | a picture from a BMP file, scaled to fit; its `text` is the file |
+| `uiImage(x, y, w, h, char *file)` | a picture from a BMP file, or from a JPEG, PNG, GIF or WebP file (SolarOS's `image` service), scaled to fit; its `text` is the file |
 | `uiList(x, y, w, h)` | lines to choose from; its `value` is the line chosen (-1: none) |
 
 **Actions**

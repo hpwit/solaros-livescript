@@ -607,21 +607,54 @@ static bool readContents(const char *path, void *buffer, uint32_t size)
     return true;
 }
 
-// a file the script names: a bare name next to the script; false when it
-// is not there
-bool livescriptScriptFile(const char *name, char *out, size_t size)
+// A file the script names, as a path SolarOS resolved. A name that starts
+// with / is a path of its own ("/sd/photos/a.jpg"). Any other is from the
+// script's folder: "a.jpg" next to it, "pictures/a.jpg" in a folder of its
+// own, "../a.jpg" in the folder above. (Before, a name with a folder in it
+// was from the shell's directory: still found there when the script's
+// folder has no such file.) `exists`: whether that file is there; a file to
+// write is the one of the script's folder.
+static bool scriptFilePath(const char *name, char *out, size_t size, bool *exists)
 {
+    if (exists != NULL)
+        *exists = false;
     if (name == NULL || *name == 0)
         return false;
-    char joined[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
-    const char *slash = strrchr(scriptPath, '/');
-    int length = strchr(name, '/') == NULL && slash != NULL
-        ? snprintf(joined, sizeof(joined), "%.*s/%s", (int)(slash - scriptPath), scriptPath, name)
-        : snprintf(joined, sizeof(joined), "%s", name);
+    void *ctx = ls.storage->context;
     uint32_t bytes = 0;
-    return length >= 0 && (size_t)length < sizeof(joined) &&
-           ls.storage->resolve_path(ls.storage->context, joined, out, size) == 0 &&
-           ls.storage->file_size(ls.storage->context, out, &bytes) == 0;
+    const char *slash = strrchr(scriptPath, '/');
+    if (name[0] == '/' || slash == NULL)
+    {
+        if (ls.storage->resolve_path(ctx, name, out, size) != 0)
+            return false;
+        if (exists != NULL)
+            *exists = ls.storage->file_size(ctx, out, &bytes) == 0;
+        return true;
+    }
+    char joined[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
+    const int length = snprintf(joined, sizeof(joined), "%.*s/%s", (int)(slash - scriptPath), scriptPath, name);
+    if (length < 0 || (size_t)length >= sizeof(joined) || ls.storage->resolve_path(ctx, joined, out, size) != 0)
+        return false;
+    if (ls.storage->file_size(ctx, out, &bytes) == 0)
+    {
+        if (exists != NULL)
+            *exists = true;
+        return true;
+    }
+    if (strchr(name, '/') != NULL && name[0] != '.' && ls.storage->resolve_path(ctx, name, joined, sizeof(joined)) == 0 &&
+        ls.storage->file_size(ctx, joined, &bytes) == 0 && strlen(joined) < size)
+    {
+        snprintf(out, size, "%s", joined);
+        if (exists != NULL)
+            *exists = true;
+    }
+    return true;
+}
+
+bool livescriptScriptFile(const char *name, char *out, size_t size)
+{
+    bool exists = false;
+    return scriptFilePath(name, out, size, &exists) && exists;
 }
 
 static int scriptLoadFile(const char *name, uint8_t *buffer, int max)
@@ -629,22 +662,12 @@ static int scriptLoadFile(const char *name, uint8_t *buffer, int max)
     livescriptStopIfRequested();
     if (name == NULL || *name == 0 || buffer == NULL || max <= 0)
         return -1;
-    char joined[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
-    const char *slash = strrchr(scriptPath, '/');
-    int length = strchr(name, '/') == NULL && slash != NULL
-        ? snprintf(joined, sizeof(joined), "%.*s/%s", (int)(slash - scriptPath), scriptPath, name)
-        : snprintf(joined, sizeof(joined), "%s", name);
-    if (length < 0 || (size_t)length >= sizeof(joined))
-    {
-        livescriptPrint("livescript: loadFile(): path too long\n");
-        return -1;
-    }
     char path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
-    void *ctx = ls.storage->context;
     uint32_t size = 0;
-    if (ls.storage->resolve_path(ctx, joined, path, sizeof(path)) != 0 || ls.storage->file_size(ctx, path, &size) != 0)
+    if (!livescriptScriptFile(name, path, sizeof(path)) ||
+        ls.storage->file_size(ls.storage->context, path, &size) != 0)
     {
-        livescriptPrint("livescript: loadFile(): %s: cannot open file\n", joined);
+        livescriptPrint("livescript: loadFile(): %s: cannot open file\n", name);
         return -1;
     }
     const uint32_t want = size < (uint32_t)max ? size : (uint32_t)max;
@@ -1713,16 +1736,10 @@ static void uiPortBlit(int x, int y, int w, int h, const uint16_t *pixels, int p
     }
 }
 
-// a file next to the script (a bare name), as loadFile() finds them
+// a file of the application, as loadFile() finds them
 static bool uiPortPath(const char *name, char *path, size_t size)
 {
-    char joined[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
-    const char *slash = strrchr(scriptPath, '/');
-    const int length = strchr(name, '/') == NULL && slash != NULL
-        ? snprintf(joined, sizeof(joined), "%.*s/%s", (int)(slash - scriptPath), scriptPath, name)
-        : snprintf(joined, sizeof(joined), "%s", name);
-    return length >= 0 && (size_t)length < sizeof(joined) &&
-           ls.storage->resolve_path(ls.storage->context, joined, path, size) == 0;
+    return scriptFilePath(name, path, size, NULL);
 }
 
 static int uiPortSave(const char *name, const void *data, int size)
@@ -1776,11 +1793,29 @@ static void scriptUiChime(int on)
     scriptUiSound(on != 0); // the frame's switch says the same
 }
 
+// uiImage() with a file that is not a .bmp (a JPEG, a PNG...): SolarOS's
+// image service reads it (images.cpp), no larger than the widget
+static uint16_t *uiPortLoadImage(const char *name, int fitW, int fitH, int *w, int *h)
+{
+    uint16_t *pixels = livescriptLoadPicture(name, fitW, fitH, false, w, h);
+    livescriptStopIfRequested(); // (Ctrl+C while it was read: the script stops)
+    return pixels;
+}
+
 static const ScriptUiPort uiPort = {
     uiPortWidth, uiPortHeight, uiPortFill, NULL, NULL, NULL, uiPortPresent,
     uiPortPointer, uiPortKey, uiPortWait, uiPortBegin, uiPortBlit, uiPortSave, uiPortLoad,
-    uiPortFeedback,
+    uiPortFeedback, uiPortLoadImage,
 };
+
+// the script's frame, for loadJpeg(): its size (0 before
+// enableGraphicMode(): the picture's own) and its colours' byte order
+void livescriptFrame(int *w, int *h, bool *swapped)
+{
+    *w = (int)width;
+    *h = (int)height;
+    *swapped = swappedColors;
+}
 
 static void bindAll()
 {
@@ -1794,6 +1829,8 @@ static void bindAll()
     registerNetworkBuiltins();
     livescriptSoundBind();
     livescriptClipsBind();
+    livescriptImagesBind();
+    livescriptSettingsBind();
     bindFunction((char *)"uint32_t", (char *)"millis", NULL, (void *)scriptMillis);
     bindFunction((char *)"uint32_t", (char *)"micros", NULL, (void *)scriptMicros);
     bindFunction((char *)"void", (char *)"delay", (char *)"uint32_t", (void *)scriptDelay);
@@ -2056,6 +2093,9 @@ static int run(const char *name)
     // first (the compiler's enterScript())
     bool completed = exec.execute("main");
     livescriptSetRunning(NULL);
+    // the pictures the script still holds, and the toolkit's
+    livescriptImagesEnd();
+    scriptUiRelease();
     livescriptClipsEnd();
     livescriptSoundEnd();
     livescriptPortsEnd();
