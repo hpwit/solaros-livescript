@@ -32,7 +32,7 @@
 #include "compile_progress.h"
 #include "script_executable.h"
 
-#define LIVESCRIPT_VERSION "0.11.0"
+#define LIVESCRIPT_VERSION "0.12.0"
 // The worker's stack, from the thread service (internal RAM, one block):
 // 16 KB, its largest, or less when internal RAM is short (Wi-Fi on a board
 // with a large panel). The compiler needs about 9 KB for ballshader.sc;
@@ -1680,7 +1680,9 @@ static int uiPortPointer(int *x, int *y)
         if (pointer.reset)
         {
             uiDown = 0;
-            break;
+            *x = uiX;
+            *y = uiY;
+            return SCRIPT_UI_POINTER_CANCELLED;
         }
         if (pointer.mode != SOLAR_OS_NATIVE_POINTER_ABSOLUTE)
             continue;
@@ -1755,10 +1757,9 @@ static int uiPortLoad(const char *name, void *data, int max)
     char path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
     uint32_t size = 0;
     if (max <= 0 || !uiPortPath(name, path, sizeof(path)) ||
-        ls.storage->file_size(ls.storage->context, path, &size) != 0)
+        ls.storage->file_size(ls.storage->context, path, &size) != 0 || size > (uint32_t)max)
         return -1;
-    const uint32_t want = size < (uint32_t)max ? size : (uint32_t)max;
-    return readContents(path, data, want) ? (int)want : -1;
+    return readContents(path, data, size) ? (int)size : -1;
 }
 
 // A widget was pressed: a short chirp of two rising notes, as a console's

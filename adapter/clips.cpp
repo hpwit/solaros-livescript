@@ -49,7 +49,7 @@ static char clipPath[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
 static uint8_t clipVolume = 0;
 static uint32_t clipFormat = 0;   // as probe() found it: play() takes no AUTO
 static bool clipPlaying = false;  // the worker is in play()
-static bool clipStarted = false;  // the output opened, or samples went out
+static bool clipStarted = false;  // the output accepted samples
 static bool clipCancel = false;
 static bool clipPaused = false;
 static int clipResult = 0;
@@ -66,26 +66,22 @@ static bool shouldPause(void *user)
     return __atomic_load_n(&clipPaused, __ATOMIC_ACQUIRE);
 }
 
-// The playback route opened: the file plays.
+// The playback route opened: its device, for soundVolume(). (That the file
+// plays is known by its first samples, below.)
 static void deviceOpened(bool capture, const char *id, const char *captureStream, const char *playbackStream,
                          void *user)
 {
     (void)captureStream;
     (void)playbackStream;
     (void)user;
-    if (!capture)
+    if (!capture && id != NULL && id[0] != 0)
     {
-        if (id != NULL && id[0] != 0)
-        {
-            strncpy(clipDevice, id, sizeof(clipDevice) - 1);
-            clipDevice[sizeof(clipDevice) - 1] = 0;
-        }
-        __atomic_store_n(&clipStarted, true, __ATOMIC_RELEASE);
+        strncpy(clipDevice, id, sizeof(clipDevice) - 1);
+        clipDevice[sizeof(clipDevice) - 1] = 0;
     }
 }
 
-// Samples went to the output: the same, for a firmware that does not
-// report the route.
+// The firmware calls this after a successful write to the output.
 static void samplesPlayed(const int16_t *samples, size_t count, uint8_t channels, void *user)
 {
     (void)samples;
@@ -176,17 +172,16 @@ static int startClipLocked(const char *name, int volume, int *error)
             __atomic_store_n(&clipPlaying, false, __ATOMIC_RELEASE);
             return -4;
         }
-        // Until the output has opened (it plays), or play() has returned: a
-        // refusal (the output taken), or a file already over.
-        for (int waited = 0; waited < START_TIMEOUT_MS; waited += 5)
-        {
-            if (__atomic_load_n(&clipStarted, __ATOMIC_ACQUIRE) || !__atomic_load_n(&clipPlaying, __ATOMIC_ACQUIRE))
-                break;
+        // Wait for the first successful write or for playback to finish.
+        const int64_t deadline = ls.time->now_us() + START_TIMEOUT_MS * 1000;
+        while (!__atomic_load_n(&clipStarted, __ATOMIC_ACQUIRE) &&
+               __atomic_load_n(&clipPlaying, __ATOMIC_ACQUIRE) &&
+               ls.time->now_us() < deadline)
             ls.time->sleep_ms(5);
-        }
+        const bool playing = __atomic_load_n(&clipPlaying, __ATOMIC_ACQUIRE);
         if (__atomic_load_n(&clipStarted, __ATOMIC_ACQUIRE))
             return 0;
-        if (__atomic_load_n(&clipPlaying, __ATOMIC_ACQUIRE))
+        if (playing)
         {
             // neither started nor refused in time: not left running unknown
             stopClipLocked();
@@ -195,8 +190,9 @@ static int startClipLocked(const char *name, int volume, int *error)
         // play() is over without a sound: its result says why
         *error = __atomic_load_n(&clipResult, __ATOMIC_ACQUIRE);
         stopClipLocked();
+        // (no error and no samples: nothing of that file reached the output)
         if (*error == 0)
-            return 0;
+            return -5;
         // the output still taken (a tone just ending): once more, a little later
         if (tried >= START_RETRY_MS)
             return -5;
@@ -233,7 +229,10 @@ static int scriptPlaySound(const char *name, int volume)
         livescriptPrint("playSound: no worker for the sound\r\n");
         break;
     case -5:
-        livescriptPrint("playSound: %s: cannot play (%d): the synthesizer may have the output\r\n", name, error);
+        if (error == 0)
+            livescriptPrint("playSound: %s: no samples reached the output\r\n", name);
+        else
+            livescriptPrint("playSound: %s: cannot play (%d): the synthesizer may have the output\r\n", name, error);
         break;
     default:
         livescriptPrint("playSound: %s: did not start within %d ms\r\n", name, START_TIMEOUT_MS);

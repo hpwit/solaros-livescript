@@ -74,7 +74,8 @@ the board for the same machine code, takes C escapes in strings, and stops
 with an error where it used to give wrong code. LiveScript 0.10.0 adds the
 touch screen, the script's own tasks and the network (below). LiveScript
 0.11.0 adds sound on SolarOS's synthesizer, with music played in the
-background.
+background. LiveScript 0.12.0 adds UI widgets and background playback of WAV
+and MP3 files on firmware with the corresponding codecs.
 
 | | |
 |---|---|
@@ -312,7 +313,7 @@ On SolarOS's audio file player (the `media.audio` service).
 | `int soundVolume(int volume)` | changes the volume of the file playing, at once (0 to 100), on the output device it opened; when the script ends that device goes back to the board's own volume. Returns 0, or -1 when no file plays or the firmware cannot change it |
 | `stopSound()`, `int soundPlaying()` | stops it; 1 while it plays |
 
-- One file at a time: `playSound()` stops the one playing. It plays on a worker of the thread service, pinned to core 0, pauses while another app is in front, and stops when the script ends. `playSound()` returns once the audio output has opened for the file (or refused it): at most 2 s. `playSound()` and `stopSound()` can be called from the script's tasks: they are serialized.
+- One file at a time: `playSound()` stops the one playing. It plays on a worker of the thread service, pinned to core 0, pauses while another app is in front, and stops when the script ends. `playSound()` waits up to 2 s for the first successful write to the audio output. `playSound()` and `stopSound()` can be called from the script's tasks: they are serialized.
 - The board has one audio output: while the synthesizer plays (`playMusic()`, a held `noteOn()`), a file cannot, and `playSound()` returns -1. Stop the music first. A short tone of the tone queue (an application's press chirp) is waited for: `playSound()` starts the file once it is over.
 
 [sounds.sc](examples/sounds.sc) plays [chime.wav](examples/chime.wav) at a tap or `s` while a ball bounces; `m` starts and stops the music.
@@ -359,7 +360,7 @@ for ESPLiveScript 2 syntax and shader intrinsics.
 | | |
 |---|---|
 | `compiler/` | the compiler, a pinned git submodule of [hpwit/new-parser](https://github.com/hpwit/new-parser) |
-| `patches/compiler/` | SolarOS changes applied to a staged copy of the compiler source during the build (none at the moment: the compiler has them) |
+| `patches/compiler/` | SolarOS changes applied to a staged copy of the compiler source during the build |
 | `adapter/` | the SolarOS side: `main.cpp` (the command), `platform.cpp` (heap, stdio, C++ lifetimes on the services), `images.cpp` (pictures on the `image` service), `settings.cpp` (the board's settings), `sound.cpp`, `clips.cpp`, `ports.cpp`, `sscanf.cpp`, `idf/` (the ESP-IDF names the compiler uses) |
 | `tools/check.sh`, `tools/hostcheck/` | every example compiled on this computer with the names the adapter gives the scripts, as `livescript check` does on the board |
 | `module.toml` | the package manifest |
